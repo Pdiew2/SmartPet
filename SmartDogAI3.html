@@ -49,6 +49,7 @@
     .cosmetic-btn { background: #8c7ae6; }
     .music-btn    { background: #16a085; }
     .service-btn  { background: #00b894; }
+    .park-btn     { background: #27ae60; }
     .reset-btn    { background: #d63031; }
 
     /* หน้าต่างบริการหุ่นยนต์ (แสดงทับกลางหน้าจอ) */
@@ -127,6 +128,7 @@
     <button type="button" class="cosmetic-btn" data-action="fur">🎨 สีขน</button>
     <button type="button" class="cosmetic-btn" data-action="wallpaper">🖼️ วอลเปเปอร์</button>
     <button type="button" class="service-btn" id="serviceBtn" data-action="service" aria-haspopup="dialog" aria-expanded="false" aria-controls="serviceOverlay">🤖 บริการ <span id="serviceCount"></span></button>
+    <button type="button" class="park-btn" id="parkBtn" data-action="park">🌳 ออกนอกบ้าน</button>
     <button type="button" class="music-btn" data-action="music">🎵 <span id="bgmLabel">ปิดเพลง</span></button>
     <button type="button" class="reset-btn" data-action="reset">🔄 เริ่มใหม่</button>
   </div>
@@ -514,6 +516,35 @@ let lightOn = true;
 let isResetting = false;
 let offlineSummary = null;
 
+// ---------- ระบบออกนอกบ้าน (สวนสาธารณะ) ----------
+const park = {
+    mode: 'HOME', // 'HOME' | 'WALKING_OUT' | 'PARK' | 'WALKING_IN'
+    elapsed: 0,
+    bonusTimer: 0,
+    onBench: false,
+    benchJump: null,
+    bench: { x: 280, y: 218, w: 112, h: 10, floorY: 256 },
+    trees: [
+        { x: 68,  y: 234, s: 1.05, crownY: 152 },
+        { x: 175, y: 228, s: 0.88, crownY: 162 },
+        { x: 392, y: 228, s: 0.92, crownY: 158 },
+        { x: 496, y: 236, s: 1.12, crownY: 146 }
+    ],
+    clouds: [
+        { x: 75,  y: 48, speed: 9,  size: 16 },
+        { x: 250, y: 36, speed: 6,  size: 20 },
+        { x: 430, y: 54, speed: 11, size: 14 }
+    ],
+    stars: Array.from({ length: 22 }, (_, i) => ({ x: (i * 53 + 29) % W, y: 14 + (i * 37) % 105, r: 0.9 + (i % 3) * 0.5 })),
+    raindrops: Array.from({ length: 65 }, () => ({ x: Math.random() * W, y: Math.random() * H, speed: 240 + Math.random() * 80 })),
+    birds: [],
+    friend: {
+        active: false, phase: 'NONE', // 'NONE' | 'ENTER' | 'PLAY' | 'LEAVE'
+        timer: 10, playTimer: 0, x: -40, z: 274, targetX: 200, targetZ: 274,
+        facing: 1, furIndex: 2, jumpOffset: 0, jumpVel: 0, animTime: 0, isMoving: false, hopCooldown: 1
+    }
+};
+
 // ---------- บริการหุ่นยนต์ ----------
 const services = { clean: false, feed: false };
 const robot = {
@@ -565,10 +596,36 @@ function updateUI() {
     document.getElementById('foodServings').textContent = worldObjects.bowl.foodServings;
     document.getElementById('lightLabel').textContent = lightOn ? 'ปิดไฟนอน' : 'เปิดไฟปลุก';
 
+    const inParkFlow = park.mode !== 'HOME';
+    const parkBtn = document.getElementById('parkBtn');
+    if (parkBtn) {
+        if (park.mode === 'PARK') parkBtn.textContent = '🏠 กลับเข้าบ้าน';
+        else if (park.mode === 'WALKING_OUT') parkBtn.textContent = '🚶 กำลังออกไป...';
+        else if (park.mode === 'WALKING_IN') parkBtn.textContent = '🚶 กำลังกลับ...';
+        else parkBtn.textContent = '🌳 ออกนอกบ้าน';
+    }
+
+    document.querySelectorAll('.controls button[data-action]').forEach(btn => {
+        if (btn.id === 'parkBtn') return;
+        if (inParkFlow) btn.disabled = true;
+        else if (btn.id !== 'feedBtn' && btn.id !== 'healBtn') btn.disabled = false;
+    });
+
     if (typeof pet !== 'undefined') {
-        document.getElementById('feedBtn').disabled =
-            worldObjects.bowl.foodServings > 0 || pet.score < CONFIG.FEED_COST || robot.hasJob('FEED');
-        document.getElementById('healBtn').disabled = !pet.isSick;
+        if (!inParkFlow) {
+            document.getElementById('feedBtn').disabled =
+                worldObjects.bowl.foodServings > 0 || pet.score < CONFIG.FEED_COST || robot.hasJob('FEED');
+            document.getElementById('healBtn').disabled = !pet.isSick;
+        }
+        if (parkBtn) {
+            if (park.mode === 'HOME') {
+                parkBtn.disabled = pet.hunger < 20 || pet.energy < 20 || pet.isSick || !lightOn || miniGame.active;
+            } else if (park.mode === 'PARK') {
+                parkBtn.disabled = false;
+            } else {
+                parkBtn.disabled = true;
+            }
+        }
         document.getElementById('serviceScore').textContent = pet.score;
     }
 
@@ -1418,7 +1475,8 @@ function updateWeather(dt, p) {
                 }
             }
 
-            if (pb.timer <= 0 || weather.isRaining || weather.isNight || !PLANT_STAGES[pl.stage]?.fruit || p.state === STATE.PLAY_PLANT) {
+            const dogChasing = p.state === STATE.WATCH_BIRD && Math.hypot(p.x - pl.x, p.z - pl.y) < 42 && p.jumpOffset < -4;
+            if (pb.timer <= 0 || weather.isRaining || weather.isNight || !PLANT_STAGES[pl.stage]?.fruit || p.state === STATE.PLAY_PLANT || dogChasing) {
                 const outDir = Math.random() < 0.5 ? -1 : 1;
                 pb.phase = 'FLY_OUT';
                 pb.progress = 0;
@@ -1938,16 +1996,19 @@ class SmartDog {
                 this.targetX = this.x; this.targetZ = this.z; this.jumpVel = -190;
                 this.thoughtBubble = '🎵'; this.thinkTimer = 2.2; sfx.bark(this.stage); break;
             default: {
-                // ห้ามนั่งหรือนอนตรงตำแหน่งเชือกห้อย ให้เดินขยับออกมาก่อน
+                // ห้ามนั่งหรือนอนตรงตำแหน่งเชือกห้อย ให้เดินออกไปก่อน (ไม่สไลด์ท่านั่ง)
                 const nearRope = !this.onTable && Math.abs(this.x - wo.rope.x) < 48 && this.z < FLOOR_BACK_Y + 34;
                 if (nearRope && (chosen === STATE.SIT_PLAY || chosen === STATE.LIE_PLAY || chosen === STATE.LICK)) {
+                    this.state = STATE.WANDER;
                     this.targetX = clamp(this.x - 65, 70, 340);
                     this.targetZ = Math.max(this.z, 268);
+                    this.thoughtBubble = '';
+                    this.thinkTimer = 2.5;
                 } else {
                     this.targetX = this.x; this.targetZ = this.z;
+                    this.thoughtBubble = chosen === STATE.LICK ? '🧼' : '😊';
+                    this.thinkTimer = 3.0;
                 }
-                this.thoughtBubble = chosen === STATE.LICK ? '🧼' : '😊';
-                this.thinkTimer = 3.0;
             }
         }
     }
@@ -2250,6 +2311,13 @@ SmartDog.prototype.updateMovement = function (dt) {
         return;
     }
 
+    if (this.state === STATE.SIT_PLAY || this.state === STATE.LIE_PLAY || this.state === STATE.LICK) {
+        this.targetX = this.x; this.targetZ = this.z;
+        this.isMoving = false;
+        this.onArrive(dt);
+        return;
+    }
+
     const dx = this.targetX - this.x, dz = this.targetZ - this.z;
     const dist = Math.hypot(dx, dz);
     this.isMoving = dist > 3;
@@ -2405,10 +2473,16 @@ SmartDog.prototype.onArrive = function (dt) {
         }
 
         case STATE.WATCH_BIRD:
-            this.viewDir = 'BACK';
-            if (weather.perchedBird.active) {
-                if (this.funActionCooldown <= 0) { this.fun = clamp(this.fun + 3, 0, 100); this.funActionCooldown = 8; }
-                if (this.jumpOffset === 0 && chance(0.03, dt)) { this.jumpVel = -160; sfx.bark(this.stage); }
+            if (weather.perchedBird.active && weather.perchedBird.spot === 'PLANT' && weather.perchedBird.phase === 'PERCHED') {
+                this.viewDir = 'SIDE'; this.facing = 1;
+                this.thoughtBubble = '😠🐦';
+                if (this.jumpOffset === 0) { this.jumpVel = -195; sfx.bark(this.stage); }
+            } else {
+                this.viewDir = 'BACK';
+                if (weather.perchedBird.active) {
+                    if (this.funActionCooldown <= 0) { this.fun = clamp(this.fun + 3, 0, 100); this.funActionCooldown = 8; }
+                    if (this.jumpOffset === 0 && chance(0.03, dt)) { this.jumpVel = -160; sfx.bark(this.stage); }
+                }
             }
             break;
 
@@ -2502,6 +2576,19 @@ SmartDog.prototype.update = function (dt) {
     }
 
     if (this.state === STATE.EATING) { this.updateEating(dt); return; }
+
+    // ถ้าสุนัขเห็นนกมากินผลไม้บนต้นไม้ ให้เดินไปกระโดดไล่ทันที
+    const pb = weather.perchedBird;
+    if (park.mode === 'HOME' && lightOn && !this.isSick && !this.nightSnack
+        && pb.active && pb.spot === 'PLANT' && pb.phase === 'PERCHED'
+        && this.state !== STATE.WATCH_BIRD && this.state !== STATE.POOPING
+        && this.state !== STATE.GOING_TO_EAT && this.state !== STATE.GOING_TO_SLEEP && this.state !== STATE.SLEEPING) {
+        this.getOffTable(); this.exitBathtub(); this.releaseRope();
+        this.state = STATE.WATCH_BIRD;
+        this.targetX = worldObjects.plant.x - 24; this.targetZ = worldObjects.plant.y + 6;
+        this.thoughtBubble = '😠🐦'; this.thinkTimer = 4.0;
+        sfx.bark(this.stage);
+    }
 
     this.thinkTimer -= dt;
     if (this.thinkTimer <= 0) this.onThinkTimeout();
@@ -3193,7 +3280,7 @@ SmartDog.prototype.drawDog = function (c) {
     const theme = FUR_THEMES[this.furIndex];
     const furMain = theme.main, furDark = theme.dark, furBelly = theme.belly;
 
-    const baseFootY = this.onTable ? worldObjects.table.y : this.z;
+    const baseFootY = park.onBench ? park.bench.y : (this.onTable ? worldObjects.table.y : this.z);
     const bathDip = this.inBathtub ? 6 + Math.sin(this.animTime * 8) * 1.5 : 0;
     const drawY = baseFootY - (prop.legLen + 2) * s + this.jumpOffset + bathDip;   // เท้าแตะพื้นพอดีทุกวัย
     const extraBob = this.squash * 14 + this.crouch * 3;
@@ -3279,8 +3366,8 @@ SmartDog.prototype.drawDog = function (c) {
     const isSleeping = this.state === STATE.SLEEPING;
     const isEating = this.state === STATE.EATING;
     const isPooping = this.state === STATE.POOPING;
-    const isSitting = this.state === STATE.SIT_PLAY || this.state === STATE.LICK;
-    const isLying = this.state === STATE.LIE_PLAY;
+    const isSitting = !this.isMoving && (this.state === STATE.SIT_PLAY || this.state === STATE.LICK);
+    const isLying = !this.isMoving && this.state === STATE.LIE_PLAY;
     const animMoving = this.isMoving || this.inBathtub;
 
     const walkSpeed = this.isSick ? 6 : (isRunning ? 18 : (sleepy ? 6 : 10));
@@ -3404,7 +3491,7 @@ function drawThoughtBubble(c, p) {
         by = rope.y + Math.cos(rope.angle) * rope.len + 4;
     } else {
         const s = p.totalScale();
-        const foot = p.onTable ? worldObjects.table.y : p.z;
+        const foot = park.onBench ? park.bench.y : (p.onTable ? worldObjects.table.y : p.z);
         bx = p.x; by = foot - 48 * s + p.jumpOffset;
     }
     bx = clamp(bx, 30, W - 30); by = Math.max(70, by);
@@ -3508,8 +3595,491 @@ function drawEffects(c, p) {
     c.restore();
 }
 
+// ================= ระบบสวนสาธารณะ (ออกนอกบ้าน) =================
+function initParkBirds() {
+    const count = 2 + Math.floor(Math.random() * 4); // 2-5 ตัว
+    park.birds = Array.from({ length: count }, (_, i) => {
+        const treeIdx = i % park.trees.length;
+        const tr = park.trees[treeIdx];
+        const perched = i % 2 === 0;
+        const perchX = tr.x + rand(-22, 22) * tr.s;
+        const perchY = tr.crownY + rand(-10, 12);
+        return {
+            x: perched ? perchX : rand(30, W - 30),
+            y: perched ? perchY : rand(30, 110),
+            perchX, perchY, treeIdx,
+            phase: perched ? 'PERCH' : 'FLY',
+            timer: rand(3, 8),
+            facing: Math.random() < 0.5 ? 1 : -1,
+            flap: rand(0, 6), hop: 0, chirpAnim: 0,
+            scale: rand(0.78, 0.96),
+            targetX: perchX, targetY: perchY
+        };
+    });
+}
+
+function pickParkBirdFlight(b) {
+    if (Math.random() < 0.72) {
+        const nextTree = Math.floor(Math.random() * park.trees.length);
+        const tr = park.trees[nextTree];
+        b.treeIdx = nextTree;
+        b.perchX = tr.x + rand(-24, 24) * tr.s;
+        b.perchY = tr.crownY + rand(-10, 12);
+        b.targetX = b.perchX; b.targetY = b.perchY;
+        b.willPerch = true;
+    } else {
+        b.targetX = Math.random() < 0.5 ? -28 : W + 28;
+        b.targetY = rand(28, 105);
+        b.willPerch = false;
+    }
+    b.phase = 'FLY';
+    b.facing = b.targetX >= b.x ? 1 : -1;
+}
+
+function togglePark() {
+    if (park.mode === 'HOME') {
+        if (pet.hunger < 20 || pet.energy < 20) { showToast('⚠️ ความหิวและพลังต้องไม่ต่ำกว่า 20% จึงจะออกนอกบ้านได้'); return; }
+        if (pet.isSick || !lightOn || miniGame.active) return;
+        pet.getOffTable(); pet.exitBathtub(); pet.releaseRope(false);
+        pet.isBeingPetted = false; pet.nightSnack = false; pet.ropeTry = null;
+        pet.jumpOffset = 0; pet.jumpVel = 0; pet.airVX = 0;
+        park.mode = 'WALKING_OUT';
+        pet.state = STATE.WANDER;
+        pet.targetX = W + 45; pet.targetZ = 272;
+        pet.thoughtBubble = '🌳'; pet.thinkTimer = 99;
+        sfx.bark(pet.stage);
+        updateUI();
+    } else if (park.mode === 'PARK') {
+        startWalkHome();
+    }
+}
+
+function startWalkHome(reasonMsg = '') {
+    if (park.mode !== 'PARK') return;
+    park.mode = 'WALKING_IN';
+    if (park.onBench && !park.benchJump) {
+        park.benchJump = { type: 'DOWN', progress: 0, startX: pet.x, startZ: park.bench.floorY, endX: pet.x - 16, endZ: 274 };
+        pet.facing = -1; pet.viewDir = 'SIDE';
+    }
+    pet.state = STATE.WANDER;
+    pet.targetX = -45; pet.targetZ = 274;
+    pet.thoughtBubble = '🏠'; pet.thinkTimer = 99;
+    if (reasonMsg) showToast(reasonMsg, 3200);
+    updateUI();
+}
+
+function enterParkScene(p) {
+    park.mode = 'PARK';
+    park.elapsed = 0;
+    park.bonusTimer = 0;
+    park.onBench = false;
+    park.benchJump = null;
+    initParkBirds();
+    Object.assign(park.friend, { active: false, phase: 'NONE', timer: rand(8, 16), playTimer: 0, jumpOffset: 0, jumpVel: 0 });
+    p.x = -24; p.z = 274;
+    p.targetX = 140; p.targetZ = 274;
+    p.state = STATE.WANDER; p.viewDir = 'SIDE'; p.facing = 1;
+    p.thoughtBubble = '🌳✨'; p.thinkTimer = 2.8;
+    sfx.bark(p.stage);
+    updateUI();
+}
+
+function returnHomeScene(p) {
+    park.mode = 'HOME';
+    park.onBench = false; park.benchJump = null;
+    park.friend.active = false; park.friend.phase = 'NONE';
+    p.x = W + 24; p.z = 270;
+    p.targetX = W - 120; p.targetZ = 270;
+    p.state = STATE.WANDER; p.viewDir = 'SIDE'; p.facing = -1;
+    p.thoughtBubble = '🏠'; p.thinkTimer = 2.5;
+    updateUI(); saveGame(p);
+}
+
+function updateParkFriend(dt, p) {
+    const f = park.friend;
+    f.animTime += dt;
+    if (f.jumpOffset < 0 || f.jumpVel < 0) {
+        f.jumpVel += 560 * dt;
+        f.jumpOffset += f.jumpVel * dt;
+        if (f.jumpOffset >= 0) { f.jumpOffset = 0; f.jumpVel = 0; }
+    }
+    if (!f.active) {
+        f.timer -= dt;
+        if (f.timer <= 0) {
+            const fromRight = Math.random() < 0.5;
+            f.active = true; f.phase = 'ENTER';
+            f.x = fromRight ? W + 30 : -30; f.z = rand(264, 290);
+            f.targetX = clamp(p.x + (fromRight ? 55 : -55), 80, W - 80);
+            f.targetZ = clamp(p.z, 260, 292);
+            f.facing = fromRight ? -1 : 1;
+            const choices = [0, 1, 2, 3].filter(i => i !== p.furIndex);
+            f.furIndex = choices[Math.floor(Math.random() * choices.length)];
+            f.playTimer = rand(18, 28);
+            f.hopCooldown = 0.8;
+            sfx.bark(STAGE.PUPPY);
+        }
+        return;
+    }
+
+    const speed = f.phase === 'PLAY' ? 92 : 64;
+    const dx = f.targetX - f.x, dz = f.targetZ - f.z;
+    const dist = Math.hypot(dx, dz);
+    f.isMoving = dist > 4;
+    if (f.isMoving) {
+        f.x += (dx / dist) * Math.min(dist, speed * dt);
+        f.z += (dz / dist) * Math.min(dist, speed * 0.65 * dt);
+        f.z = clamp(f.z, 252, 296);
+        if (Math.abs(dx) > 1) f.facing = dx > 0 ? 1 : -1;
+    }
+
+    if (f.phase === 'ENTER') {
+        if (!f.isMoving) { f.phase = 'PLAY'; sfx.bark(STAGE.PUPPY); }
+    } else if (f.phase === 'PLAY') {
+        f.playTimer -= dt;
+        f.hopCooldown -= dt;
+        if (f.hopCooldown <= 0 && f.jumpOffset === 0) {
+            f.jumpVel = -rand(155, 195);
+            f.hopCooldown = rand(0.9, 1.8);
+            if (Math.random() < 0.35) sfx.bark(STAGE.PUPPY);
+        }
+        if (!f.isMoving || chance(0.025, dt)) {
+            f.targetX = clamp(p.x + rand(-85, 85), 45, W - 45);
+            f.targetZ = clamp(p.z + rand(-18, 18), 256, 294);
+        }
+        if (f.playTimer <= 0 || park.mode !== 'PARK') {
+            f.phase = 'LEAVE';
+            f.targetX = f.x > W / 2 ? W + 45 : -45;
+            f.targetZ = 276;
+        }
+    } else if (f.phase === 'LEAVE') {
+        if (f.x < -32 || f.x > W + 32) {
+            f.active = false; f.phase = 'NONE'; f.timer = rand(18, 35);
+        }
+    }
+}
+
+function updatePark(dt, p) {
+    p.animTime += dt;
+    p.age += dt;
+    p.updateStage();
+    p.tickTimers(dt);
+    p.updateParticles(dt);
+    p.updateNeeds(dt);
+    p.updateAirborne(dt);
+
+    // เดินออกจากห้องไปทางขวา
+    if (park.mode === 'WALKING_OUT') {
+        const speed = 78 * p.getProportions().speedMult;
+        p.x += speed * dt;
+        p.z += (272 - p.z) * Math.min(1, dt * 4);
+        p.isMoving = true; p.viewDir = 'SIDE'; p.facing = 1;
+        if (p.x > W + 32) enterParkScene(p);
+        return;
+    }
+
+    // อัปเดตเมฆ ฝน และนก 2-5 ตัวในสวน
+    for (const cl of park.clouds) { cl.x += cl.speed * dt; if (cl.x > W + 45) cl.x = -45; }
+    if (weather.isRaining) {
+        for (const r of park.raindrops) {
+            r.y += r.speed * dt; r.x -= 35 * dt;
+            if (r.y > H) { r.y = -8; r.x = Math.random() * (W + 40); }
+        }
+    }
+    for (const b of park.birds) {
+        if (b.chirpAnim > 0) b.chirpAnim = Math.max(0, b.chirpAnim - dt * 4);
+        if (b.phase === 'FLY') {
+            b.flap += 24 * dt; b.hop = 0;
+            const dx = b.targetX - b.x, dy = b.targetY - b.y;
+            const d = Math.hypot(dx, dy);
+            const spd = 72;
+            if (d > 4) {
+                b.x += (dx / d) * Math.min(d, spd * dt);
+                b.y += (dy / d) * Math.min(d, spd * dt) + Math.sin(b.flap * 0.35) * 0.35;
+                b.facing = dx >= 0 ? 1 : -1;
+            } else if (b.willPerch) {
+                b.phase = 'PERCH'; b.timer = rand(4, 10); b.chirpAnim = 1;
+                if (Math.random() < 0.4) sfx.chirp();
+            } else {
+                b.x = b.targetX < 0 ? W + 24 : -24;
+                b.y = rand(30, 105);
+                pickParkBirdFlight(b);
+            }
+        } else {
+            b.timer -= dt; b.flap += 5 * dt;
+            const hw = Math.sin(p.animTime * 5 + b.treeIdx);
+            b.hop = hw > 0.7 ? -Math.sin(((hw - 0.7) / 0.3) * Math.PI) * 2.6 : 0;
+            if (chance(0.008, dt)) b.facing = -b.facing;
+            if (b.timer <= 0) pickParkBirdFlight(b);
+        }
+    }
+
+    updateParkFriend(dt, p);
+
+    // กระโดดขึ้น/ลงเก้าอี้สวนสาธารณะอย่างสมจริง
+    if (park.benchJump) {
+        const bj = park.benchJump;
+        bj.progress += dt * 2.1;
+        const t = Math.min(1, bj.progress);
+        p.x = bj.startX + (bj.endX - bj.startX) * t;
+        p.z = bj.startZ + (bj.endZ - bj.startZ) * t;
+        const liftH = park.bench.floorY - park.bench.y;
+        const baseY = bj.type === 'UP' ? -liftH * t : -liftH * (1 - t);
+        p.jumpOffset = baseY - Math.sin(t * Math.PI) * 28;
+        p.isMoving = false; p.viewDir = 'SIDE';
+        if (t >= 1) {
+            p.jumpOffset = 0;
+            if (bj.type === 'UP') {
+                park.onBench = true;
+                p.state = STATE.SIT_PLAY;
+                p.targetX = p.x; p.targetZ = p.z;
+                p.thoughtBubble = '😊'; p.thinkTimer = rand(4, 7);
+            } else {
+                park.onBench = false;
+                p.x = bj.endX; p.z = bj.endZ;
+                p.spawnDust();
+            }
+            park.benchJump = null;
+        }
+        return;
+    }
+
+    // เดินกลับเข้าบ้านไปทางซ้าย
+    if (park.mode === 'WALKING_IN') {
+        const speed = 78 * p.getProportions().speedMult;
+        p.x -= speed * dt;
+        p.z += (274 - p.z) * Math.min(1, dt * 4);
+        p.isMoving = true; p.viewDir = 'SIDE'; p.facing = -1;
+        if (p.x < -32) returnHomeScene(p);
+        return;
+    }
+
+    // โบนัสความสุขและความสนิท +1% ทุกๆ 10 วินาที
+    park.elapsed += dt;
+    park.bonusTimer += dt;
+    if (park.bonusTimer >= 10) {
+        park.bonusTimer -= 10;
+        p.fun = clamp(p.fun + 1, 0, 100);
+        p.bond = clamp(p.bond + 1, 0, 100);
+        pushLimited(p.hearts, { x: p.x + rand(-10, 10), y: p.z - 40, vy: -32, alpha: 1, size: 13 });
+        saveGame(p);
+    }
+
+    // กลับเข้าบ้านอัตโนมัติเมื่อเกิน 10 นาที หรือหิว/พลังต่ำกว่า 5%
+    if (park.elapsed >= 600) {
+        startWalkHome('🏠 อยู่นอกบ้านครบ 10 นาทีแล้ว น้องหมาเดินกลับเข้าบ้าน');
+        return;
+    }
+    if (p.hunger < 5 || p.energy < 5) {
+        startWalkHome('🏠 น้องหมาหิวหรือเหนื่อยแล้ว เดินกลับเข้าบ้านเอง');
+        return;
+    }
+
+    // พฤติกรรมสุนัขในสวนสาธารณะ
+    p.thinkTimer -= dt;
+    if (p.thinkTimer <= 0 && !park.benchJump) {
+        if (park.onBench) {
+            park.benchJump = { type: 'DOWN', progress: 0, startX: p.x, startZ: park.bench.floorY, endX: p.x + rand(-24, 24), endZ: 274 };
+            p.state = STATE.WANDER; p.thoughtBubble = '🐾'; p.thinkTimer = rand(3, 5);
+            sfx.bounce();
+            return;
+        }
+        if (park.friend.active && park.friend.phase === 'PLAY') {
+            p.state = STATE.PLAYING;
+            p.targetX = clamp(park.friend.x + rand(-40, 40), 45, W - 45);
+            p.targetZ = clamp(park.friend.z + rand(-14, 14), 258, 294);
+            p.thoughtBubble = '🐶💕'; p.thinkTimer = rand(1.4, 2.5);
+            if (p.jumpOffset === 0 && Math.random() < 0.55) { p.jumpVel = -175; sfx.bark(p.stage); }
+        } else if (Math.random() < 0.28) {
+            p.state = STATE.GO_TABLE; // เดินไปหน้าเก้าอี้เพื่อกระโดดขึ้นนั่ง
+            p.targetX = park.bench.x + rand(-26, 26); p.targetZ = park.bench.floorY + 12;
+            p.thoughtBubble = '🪑'; p.thinkTimer = 6;
+        } else if (Math.random() < 0.22) {
+            p.state = STATE.JUMP;
+            p.targetX = p.x; p.targetZ = p.z;
+            if (p.jumpOffset === 0) { p.jumpVel = -185; sfx.bark(p.stage); }
+            p.thoughtBubble = '🎵'; p.thinkTimer = 2.0;
+        } else {
+            p.state = STATE.PLAYING;
+            p.targetX = rand(45, W - 45); p.targetZ = rand(258, 296);
+            p.thoughtBubble = '🌿'; p.thinkTimer = rand(2.5, 4.5);
+        }
+    }
+
+    if (park.onBench) { p.isMoving = false; p.viewDir = 'SIDE'; return; }
+
+    const dx = p.targetX - p.x, dz = p.targetZ - p.z;
+    const dist = Math.hypot(dx, dz);
+    p.isMoving = dist > 4 && p.state !== STATE.SIT_PLAY && p.state !== STATE.LIE_PLAY;
+    if (p.isMoving) {
+        const spd = (p.state === STATE.PLAYING ? 92 : 58) * p.getProportions().speedMult;
+        p.x += (dx / dist) * Math.min(dist, spd * dt);
+        p.z += (dz / dist) * Math.min(dist, spd * 0.65 * dt);
+        p.z = clamp(p.z, 254, 296);
+        p.viewDir = Math.abs(dz) > Math.abs(dx) * 1.25 ? (dz > 0 ? 'FRONT' : 'BACK') : 'SIDE';
+        if (p.viewDir === 'SIDE') p.facing = Math.sign(dx) || 1;
+    } else if (p.state === STATE.GO_TABLE && !park.benchJump) {
+        park.benchJump = { type: 'UP', progress: 0, startX: p.x, startZ: p.z, endX: clamp(p.x, park.bench.x - 36, park.bench.x + 36), endZ: park.bench.floorY };
+        p.viewDir = 'SIDE'; sfx.bounce();
+    }
+}
+
+function drawParkTree(c, tr) {
+    const night = weather.isNight;
+    c.save(); c.translate(tr.x, tr.y); c.scale(tr.s, tr.s);
+    c.fillStyle = 'rgba(0,0,0,0.18)';
+    c.beginPath(); c.ellipse(0, 2, 26, 7, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = night ? '#4e342e' : '#795548';
+    c.fillRect(-7, -58, 14, 60);
+    c.strokeStyle = night ? '#4e342e' : '#795548'; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(0, -42); c.lineTo(-16, -62); c.moveTo(0, -46); c.lineTo(15, -64); c.stroke();
+    const leaf1 = night ? '#1b4f3a' : (weather.isRaining ? '#27824e' : '#2ecc71');
+    const leaf2 = night ? '#145a32' : (weather.isRaining ? '#1e6b3f' : '#27ae60');
+    c.fillStyle = leaf2;
+    c.beginPath();
+    c.arc(-18, -68, 22, 0, Math.PI * 2); c.arc(18, -66, 21, 0, Math.PI * 2); c.arc(0, -84, 26, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = leaf1;
+    c.beginPath();
+    c.arc(-10, -76, 18, 0, Math.PI * 2); c.arc(12, -74, 17, 0, Math.PI * 2); c.arc(0, -88, 19, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+}
+
+function drawParkBench(c) {
+    const b = park.bench;
+    const L = b.x - b.w / 2;
+    c.save();
+    c.fillStyle = 'rgba(0,0,0,0.2)';
+    c.beginPath(); c.ellipse(b.x, b.floorY + 2, b.w * 0.52, 7, 0, 0, Math.PI * 2); c.fill();
+    // ขาเหล็ก
+    c.fillStyle = '#2d3436';
+    c.fillRect(L + 10, b.y + 6, 6, b.floorY - (b.y + 6));
+    c.fillRect(L + b.w - 16, b.y + 6, 6, b.floorY - (b.y + 6));
+    // พนักพิง
+    c.fillStyle = '#8d6e63';
+    c.beginPath(); c.roundRect(L + 4, b.y - 22, b.w - 8, 8, 3); c.fill();
+    c.beginPath(); c.roundRect(L + 4, b.y - 12, b.w - 8, 8, 3); c.fill();
+    // ที่นั่งไม้
+    c.fillStyle = '#a1887f';
+    c.beginPath(); c.roundRect(L, b.y, b.w, b.h, 4); c.fill();
+    c.restore();
+}
+
+function drawFriendPuppy(c) {
+    const f = park.friend;
+    if (!f.active) return;
+    const theme = FUR_THEMES[f.furIndex];
+    const s = 0.72 * petDepthScale(f.z);
+    const drawY = f.z - 11 * s + f.jumpOffset;
+    const sh = Math.max(0.5, 1 - Math.abs(f.jumpOffset) / 110);
+    const swing = f.isMoving ? Math.sin(f.animTime * 16) * 0.65 : 0;
+
+    c.save();
+    c.fillStyle = 'rgba(0,0,0,0.2)';
+    c.beginPath(); c.ellipse(f.x, f.z, 16 * s * sh, 4 * s * sh, 0, 0, Math.PI * 2); c.fill();
+    c.translate(f.x, drawY);
+    c.scale(s * f.facing, s);
+    c.lineCap = 'round';
+    // หาง
+    c.save(); c.translate(-14, -4); c.rotate(-0.4 + Math.sin(f.animTime * 20) * 0.5);
+    c.strokeStyle = theme.main; c.lineWidth = 5;
+    c.beginPath(); c.moveTo(0, 0); c.quadraticCurveTo(-7, -8, -3, -13); c.stroke();
+    c.restore();
+    // ขา
+    const leg = (ox, ang, col) => { c.save(); c.translate(ox, 2); c.rotate(ang); c.fillStyle = col; c.beginPath(); c.roundRect(-3, 0, 6, 9, 3); c.fill(); c.restore(); };
+    leg(-9, -swing, theme.dark); leg(7, swing, theme.dark);
+    // ตัว
+    c.fillStyle = theme.main; c.beginPath(); c.roundRect(-14, -10, 28, 16, 8); c.fill();
+    c.fillStyle = theme.belly; c.beginPath(); c.roundRect(-9, 0, 18, 5, 2.5); c.fill();
+    leg(-7, swing, theme.main); leg(9, -swing, theme.main);
+    // หัวลูกหมา
+    c.save(); c.translate(12, -10); c.scale(1.18, 1.18);
+    c.fillStyle = theme.dark; c.beginPath(); c.ellipse(-4, -3, 4.2, 7.5, 0.3, 0, Math.PI * 2); c.fill();
+    c.fillStyle = theme.main; c.beginPath(); c.arc(2, -3, 11, 0, Math.PI * 2); c.fill();
+    c.fillStyle = theme.belly; c.beginPath(); c.ellipse(7, 0, 7, 5, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#222'; c.beginPath(); c.arc(13, -1, 2.2, 0, Math.PI * 2); c.arc(5.5, -5, 2, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(6.2, -5.6, 0.7, 0, Math.PI * 2); c.fill();
+    c.restore();
+    c.restore();
+}
+
+function drawParkScene(c, p) {
+    const night = weather.isNight, rain = weather.isRaining;
+    // ท้องฟ้า
+    const sky = c.createLinearGradient(0, 0, 0, 225);
+    if (night) { sky.addColorStop(0, '#0a1931'); sky.addColorStop(1, '#1e3799'); }
+    else if (rain) { sky.addColorStop(0, '#576574'); sky.addColorStop(1, '#8395a7'); }
+    else { sky.addColorStop(0, '#54a0ff'); sky.addColorStop(1, '#c8f7ff'); }
+    c.fillStyle = sky; c.fillRect(0, 0, W, 225);
+
+    // ดาว ดวงจันทร์ หรือดวงอาทิตย์
+    if (night) {
+        c.fillStyle = '#fff';
+        for (const st of park.stars) { c.beginPath(); c.arc(st.x, st.y, st.r, 0, Math.PI * 2); c.fill(); }
+        c.fillStyle = '#f6e58d'; c.beginPath(); c.arc(470, 62, 18, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#0f2557'; c.beginPath(); c.arc(477, 57, 16, 0, Math.PI * 2); c.fill();
+    } else if (!rain) {
+        c.fillStyle = '#ffeaa7'; c.beginPath(); c.arc(475, 58, 20, 0, Math.PI * 2); c.fill();
+    }
+
+    // เมฆลอย
+    c.fillStyle = rain ? 'rgba(99, 110, 114, 0.85)' : (night ? 'rgba(130, 150, 190, 0.25)' : 'rgba(255, 255, 255, 0.88)');
+    for (const cl of park.clouds) {
+        c.beginPath();
+        c.arc(cl.x, cl.y, cl.size, 0, Math.PI * 2);
+        c.arc(cl.x + cl.size * 0.9, cl.y - 3, cl.size * 1.15, 0, Math.PI * 2);
+        c.arc(cl.x + cl.size * 1.9, cl.y + 1, cl.size * 0.85, 0, Math.PI * 2);
+        c.fill();
+    }
+
+    // เนินหญ้าและสนามหญ้า
+    c.fillStyle = night ? '#145a32' : (rain ? '#218c54' : '#55c57a');
+    c.beginPath(); c.moveTo(0, 225); c.quadraticCurveTo(150, 192, 310, 218); c.quadraticCurveTo(450, 196, W, 222); c.lineTo(W, H); c.lineTo(0, H); c.fill();
+    c.fillStyle = night ? '#196f3d' : (rain ? '#27ae60' : '#7bed9f');
+    c.fillRect(0, 225, W, H - 225);
+
+    // ทางเดินในสวน
+    c.fillStyle = night ? '#636e72' : '#dfe4ea';
+    c.fillRect(0, 260, W, 38);
+    c.fillStyle = night ? '#535c68' : '#ced6e0';
+    for (let x = 10; x < W; x += 48) { c.fillRect(x, 265, 36, 12); c.fillRect(x + 20, 281, 34, 12); }
+
+    // ต้นไม้หลายต้น
+    for (const tr of park.trees) drawParkTree(c, tr);
+
+    // นก 2-5 ตัวในสวน (บินและเกาะต้นไม้)
+    for (const b of park.birds) {
+        drawPerchedBirdSprite(c, { ...b, phase: b.phase === 'FLY' ? 'FLY_IN' : 'PERCHED', spot: 'PLANT', progress: 0.5, peckAnim: 0 });
+    }
+
+    // เรียงความลึก เก้าอี้ สุนัขเรา และลูกสุนัขเพื่อน
+    const items = [
+        { z: park.bench.floorY, draw: () => drawParkBench(c) },
+        { z: (park.onBench ? park.bench.floorY + 0.5 : p.z) + 0.01, draw: () => p.drawDog(c) }
+    ];
+    if (park.friend.active) items.push({ z: park.friend.z, draw: () => drawFriendPuppy(c) });
+    items.sort((a, b) => a.z - b.z);
+    for (const it of items) it.draw();
+
+    // ฝนตกในสวน
+    if (rain) {
+        c.strokeStyle = 'rgba(223, 249, 251, 0.72)'; c.lineWidth = 1.4; c.beginPath();
+        for (const r of park.raindrops) { c.moveTo(r.x, r.y); c.lineTo(r.x - 3, r.y + 11); }
+        c.stroke();
+    }
+    if (night) { c.fillStyle = 'rgba(10, 15, 40, 0.22)'; c.fillRect(0, 0, W, H); }
+
+    drawEffects(c, p);
+    drawThoughtBubble(c, p);
+    drawHUD(c, p);
+}
+
 // ---------- วาดทั้งฉาก (เรียงตามความลึก) ----------
 function render(c, p) {
+    if (park.mode === 'PARK' || park.mode === 'WALKING_IN') {
+        drawParkScene(c, p);
+        return;
+    }
     drawRoom(c, p);
 
     const tub = worldObjects.bathtub, wo = worldObjects;
@@ -3617,6 +4187,7 @@ const ACTIONS = {
     fur: () => pet.cycleFur(),
     wallpaper: () => cycleWallpaper(),
     service: () => toggleServicePanel(),
+    park: () => togglePark(),
     music: () => {
         const on = sfx.toggleBgm();
         document.getElementById('bgmLabel').textContent = on ? 'ปิดเพลง' : 'เปิดเพลง';
@@ -3688,9 +4259,14 @@ function advanceSimulation(dt) {
     autoSaveTimer += dt;
     if (autoSaveTimer >= CONFIG.AUTOSAVE_SEC) { saveGame(pet); autoSaveTimer = 0; }
 
-    updateWorldEnvironment(dt, pet);
-    updateMiniGame(dt);
-    pet.update(dt);
+    if (park.mode !== 'HOME') {
+        updateWeather(dt, pet);
+        updatePark(dt, pet);
+    } else {
+        updateWorldEnvironment(dt, pet);
+        updateMiniGame(dt);
+        pet.update(dt);
+    }
 
     uiTimer += dt;                                   // อัปเดตปุ่ม 4 ครั้งต่อวินาที
     if (uiTimer >= 0.25) { updateUI(); uiTimer = 0; }
