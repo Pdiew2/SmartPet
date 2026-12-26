@@ -457,7 +457,7 @@ const worldObjects = {
     picture: { x: 135, y: 82, w: 54, h: 44 },
     window:  { x: 280, y: 82, w: 110, h: 68 },
     table:   { x: 195, y: 198, w: 96, h: 10, floorY: 242 },
-    plant:   { x: 315, y: 242, growth: 0, stage: 0, timer: 600 + Math.random() * 300, leaves: [] },
+    plant:   { x: 315, y: 242, growth: 0, stage: 0, timer: 600 + Math.random() * 300, leaves: [], fruits: [1, 1, 1, 1] },
     bed:     { x: 65,  y: 252 },
     bowl:    { x: 495, y: 248, foodServings: 2 },
     ball:    { x: 160, y: 253, z: 262, vx: 0, vy: 0, vz: 0, radius: 9, rotation: 0, spin: 0 },
@@ -470,11 +470,13 @@ const worldObjects = {
 };
 
 const PLANT_STAGES = [
-    { name: 'ใบเขียว',   leafColor: '#2ecc71', flower: false, shed: false },
-    { name: 'เปลี่ยนสี',  leafColor: '#e67e22', flower: false, shed: false },
-    { name: 'ใบไม้ร่วง', leafColor: '#d35400', flower: false, shed: true },
-    { name: 'ออกดอก',   leafColor: '#27ae60', flower: true,  shed: false }
+    { name: 'ใบเขียว',   leafColor: '#2ecc71', flower: false, fruit: false, shed: false },
+    { name: 'เปลี่ยนสี',  leafColor: '#e67e22', flower: false, fruit: false, shed: false },
+    { name: 'ใบไม้ร่วง', leafColor: '#d35400', flower: false, fruit: false, shed: true },
+    { name: 'ออกดอก',   leafColor: '#27ae60', flower: true,  fruit: false, shed: false },
+    { name: 'ออกผล',    leafColor: '#27ae60', flower: false, fruit: true,  shed: false }
 ];
+const FRUIT_SLOTS = Object.freeze([[-9, -68], [10, -62], [1, -53], [-10, -51]]);
 
 const WALLPAPERS = [
     { id: 'CREAM',   name: 'สีครีม',      bg: '#fdf6e3', sub: '#f5ebd6' },
@@ -498,10 +500,11 @@ const weather = {
     clouds: [{ x: 235, y: 70, speed: 6, size: 8 }, { x: 290, y: 92, speed: 4, size: 10 }],
     birds: [], birdTimer: 5,
     perchedBird: {
-        active: false, phase: 'HIDDEN', timer: 15,
+        active: false, phase: 'HIDDEN', spot: 'WINDOW', timer: 15,
         x: 260, y: 112, perchX: 260, perchY: 112,
-        startX: 220, startY: 58, endX: 340, endY: 54,
-        progress: 0, facing: 1, flap: 0, hop: 0, scale: 1, chirpAnim: 0
+        startX: 220, startY: 58, viaX: 280, viaY: 112, endX: 340, endY: 54,
+        progress: 0, facing: 1, flap: 0, hop: 0, scale: 1, chirpAnim: 0,
+        targetFruit: 0, peckAnim: 0
     },
     raindrops: Array.from({ length: 25 }, () => ({ x: 225 + Math.random() * 110, y: 48 + Math.random() * 68, speed: 95 }))
 };
@@ -590,6 +593,7 @@ function saveGame(p = pet) {
         funActionCooldown: p.funActionCooldown,
         foodServings: worldObjects.bowl.foodServings,
         plantStage: worldObjects.plant.stage, plantGrowth: worldObjects.plant.growth, plantTimer: worldObjects.plant.timer,
+        plantFruits: worldObjects.plant.fruits,
         bearX: worldObjects.bear.x, bearY: worldObjects.bear.y,
         boneX: worldObjects.bone.x, boneY: worldObjects.bone.y,
         poops: poops.map(q => ({ x: q.x, y: q.y, animOffset: q.animOffset, robotPaid: !!q.robotPaid, bornAt: q.bornAt })),
@@ -674,6 +678,9 @@ function loadGame(p) {
         worldObjects.plant.stage = (d.plantStage ?? 0) % PLANT_STAGES.length;
         worldObjects.plant.growth = d.plantGrowth ?? 0;
         worldObjects.plant.timer = d.plantTimer ?? rand(600, 900);
+        worldObjects.plant.fruits = Array.isArray(d.plantFruits) && d.plantFruits.length === 4
+            ? d.plantFruits.map(v => clamp(Number(v) || 0, 0, 1))
+            : [1, 1, 1, 1];
         worldObjects.bear.x = d.bearX ?? 275; worldObjects.bear.y = d.bearY ?? 262;
         worldObjects.bone.x = d.boneX ?? 135; worldObjects.bone.y = d.boneY ?? 278;
         weather.isNight = !!d.isNight; weather.dayNightTimer = d.dayNightTimer || 0;
@@ -1211,6 +1218,33 @@ function updatePetKicks(dt, p) {
     }
 }
 
+function findAvailableFruitIndex() {
+    const fruits = worldObjects.plant.fruits;
+    const avail = [];
+    for (let i = 0; i < fruits.length; i++) {
+        if (fruits[i] > 0) avail.push(i);
+    }
+    return avail.length > 0 ? avail[Math.floor(Math.random() * avail.length)] : -1;
+}
+
+function plantHasFruit() {
+    const pl = worldObjects.plant;
+    return Boolean(PLANT_STAGES[pl.stage]?.fruit && pl.fruits.some(f => f > 0));
+}
+
+function calcPlantPerchPos(fruitIdx) {
+    const pl = worldObjects.plant;
+    const g = 0.25 + pl.growth * 0.78;
+    const [fx, fy] = FRUIT_SLOTS[fruitIdx] || FRUIT_SLOTS[0];
+    const side = fx >= 0 ? 1 : -1;
+    return {
+        x: pl.x + (fx + side * 8) * g,
+        y: pl.y + (fy + 2) * g,
+        fruitX: pl.x + fx * g,
+        fruitY: pl.y + fy * g
+    };
+}
+
 // ---------- สภาพอากาศ ----------
 function updateWeather(dt, p) {
     weather.dayNightTimer += dt;
@@ -1249,17 +1283,17 @@ function updateWeather(dt, p) {
     }
 
     const pb = weather.perchedBird;
+    const pl = worldObjects.plant;
     if (pb.chirpAnim > 0) pb.chirpAnim = Math.max(0, pb.chirpAnim - dt * 4);
 
     if (!pb.active) {
-        pb.timer -= dt;
+        pb.timer -= (plantHasFruit() && !weather.isRaining && !weather.isNight) ? dt * 3.5 : dt;
         if (pb.timer <= 0 && !weather.isRaining && !weather.isNight) {
             const fromLeft = Math.random() < 0.5;
+            const fIdx = plantHasFruit() ? findAvailableFruitIndex() : -1;
             pb.active = true;
             pb.phase = 'FLY_IN';
             pb.progress = 0;
-            pb.perchX = win.x - 24 + Math.random() * 48;
-            pb.perchY = win.y + win.h / 2 - 4;
             pb.startX = fromLeft ? (win.x - win.w / 2 - 18) : (win.x + win.w / 2 + 18);
             pb.startY = win.y - win.h / 2 + rand(4, 18);
             pb.x = pb.startX;
@@ -1267,63 +1301,201 @@ function updateWeather(dt, p) {
             pb.facing = fromLeft ? 1 : -1;
             pb.flap = 0;
             pb.hop = 0;
+            pb.peckAnim = 0;
             pb.scale = 0.65;
+
+            if (fIdx !== -1) {
+                pb.spot = 'PLANT';
+                pb.targetFruit = fIdx;
+                pb.viaX = win.x + rand(-18, 18);
+                pb.viaY = win.y + win.h / 2 - 4;
+                const pos = calcPlantPerchPos(fIdx);
+                pb.perchX = pos.x;
+                pb.perchY = pos.y;
+            } else {
+                pb.spot = 'WINDOW';
+                pb.perchX = win.x - 24 + Math.random() * 48;
+                pb.perchY = win.y + win.h / 2 - 4;
+            }
         }
     } else if (pb.phase === 'FLY_IN') {
-        pb.progress += dt / 1.35;
-        const t = Math.min(1, pb.progress);
-        const ease = 1 - Math.pow(1 - t, 2.5);
-        const swoop = Math.sin(t * Math.PI) * 11 * (1 - t * 0.55);
-        pb.x = pb.startX + (pb.perchX - pb.startX) * ease;
-        pb.y = pb.startY + (pb.perchY - pb.startY) * ease + swoop;
-        pb.scale = 0.65 + 0.35 * ease;
-        pb.flap += (t > 0.72 ? 34 : 24) * dt;
-        pb.hop = 0;
-        if (t >= 1) {
-            pb.phase = 'PERCHED';
-            pb.x = pb.perchX;
-            pb.y = pb.perchY;
-            pb.scale = 1;
-            pb.timer = rand(15, 22);
-            pb.chirpAnim = 1;
-            sfx.chirp();
+        if (pb.spot === 'PLANT') {
+            pb.progress += dt / 1.7;
+            const t = Math.min(1, pb.progress);
+            const pos = calcPlantPerchPos(pb.targetFruit);
+            pb.perchX = pos.x;
+            pb.perchY = pos.y;
+            if (t < 0.45) {
+                const u = t / 0.45;
+                pb.x = pb.startX + (pb.viaX - pb.startX) * u;
+                pb.y = pb.startY + (pb.viaY - pb.startY) * u + Math.sin(u * Math.PI) * 6;
+                pb.scale = 0.65 + 0.3 * u;
+                pb.facing = pb.viaX >= pb.startX ? 1 : -1;
+            } else {
+                const u = (t - 0.45) / 0.55;
+                const ease = 1 - Math.pow(1 - u, 2.3);
+                pb.x = pb.viaX + (pb.perchX - pb.viaX) * ease;
+                pb.y = pb.viaY + (pb.perchY - pb.viaY) * ease - Math.sin(u * Math.PI) * 10;
+                pb.scale = 0.95;
+                pb.facing = pb.perchX >= pb.viaX ? 1 : -1;
+            }
+            pb.flap += 28 * dt;
+            pb.hop = 0;
+            if (t >= 1) {
+                pb.phase = 'PERCHED';
+                pb.x = pb.perchX;
+                pb.y = pb.perchY;
+                pb.scale = 0.95;
+                pb.timer = rand(14, 20);
+                pb.chirpAnim = 1;
+                sfx.chirp();
+            }
+        } else {
+            pb.progress += dt / 1.35;
+            const t = Math.min(1, pb.progress);
+            const ease = 1 - Math.pow(1 - t, 2.5);
+            const swoop = Math.sin(t * Math.PI) * 11 * (1 - t * 0.55);
+            pb.x = pb.startX + (pb.perchX - pb.startX) * ease;
+            pb.y = pb.startY + (pb.perchY - pb.startY) * ease + swoop;
+            pb.scale = 0.65 + 0.35 * ease;
+            pb.flap += (t > 0.72 ? 34 : 24) * dt;
+            pb.hop = 0;
+            if (t >= 1) {
+                pb.phase = 'PERCHED';
+                pb.x = pb.perchX;
+                pb.y = pb.perchY;
+                pb.scale = 1;
+                pb.timer = rand(15, 22);
+                pb.chirpAnim = 1;
+                sfx.chirp();
+            }
         }
     } else if (pb.phase === 'PERCHED') {
         pb.timer -= dt;
         pb.flap += 6 * dt;
-        const hopWave = Math.sin(p.animTime * 5.5);
-        pb.hop = hopWave > 0.65 ? -Math.sin(((hopWave - 0.65) / 0.35) * Math.PI) * 3.2 : 0;
-        if (chance(0.008, dt)) pb.facing = -pb.facing;
-        if (chance(0.006, dt)) { pb.chirpAnim = 1; sfx.chirp(); }
-        if (pb.timer <= 0 || weather.isRaining || weather.isNight) {
-            const outDir = Math.random() < 0.5 ? -1 : 1;
-            pb.phase = 'FLY_OUT';
-            pb.progress = 0;
-            pb.facing = outDir;
-            pb.startX = pb.x;
-            pb.startY = pb.y;
-            pb.endX = outDir > 0 ? (win.x + win.w / 2 + 20) : (win.x - win.w / 2 - 20);
-            pb.endY = win.y - win.h / 2 + rand(2, 16);
+
+        // ถ้านกเกาะหน้าต่างอยู่แล้วต้นไม้ออกผล ให้บินลงมาเกาะต้นไม้เพื่อกินผลไม้
+        if (pb.spot === 'WINDOW' && plantHasFruit() && !weather.isRaining && !weather.isNight) {
+            const fIdx = findAvailableFruitIndex();
+            if (fIdx !== -1) {
+                pb.spot = 'PLANT';
+                pb.targetFruit = fIdx;
+                pb.phase = 'FLY_IN';
+                pb.progress = 0.45;
+                pb.viaX = pb.x;
+                pb.viaY = pb.y;
+                const pos = calcPlantPerchPos(fIdx);
+                pb.perchX = pos.x;
+                pb.perchY = pos.y;
+                pb.hop = 0;
+                return;
+            }
+        }
+
+        if (pb.spot === 'PLANT') {
+            const g = 0.25 + pl.growth * 0.78;
+            const shake = (p.state === STATE.PLAY_PLANT ? Math.sin(p.animTime * 18) * 2.5 : 0) * g;
+            const pos = calcPlantPerchPos(pb.targetFruit);
+            pb.x = pos.x + shake;
+            pb.y = pos.y;
+            pb.facing = pos.fruitX < pos.x ? -1 : 1;
             pb.hop = 0;
-            pb.chirpAnim = 1;
-            sfx.chirp();
+
+            if (pl.fruits[pb.targetFruit] > 0) {
+                const peckWave = Math.sin(p.animTime * 11);
+                pb.peckAnim = peckWave > 0.2 ? (peckWave - 0.2) / 0.8 : 0;
+                pl.fruits[pb.targetFruit] = Math.max(0, pl.fruits[pb.targetFruit] - dt * 0.22);
+                if (chance(0.008, dt)) { pb.chirpAnim = 1; sfx.chirp(); }
+            } else {
+                pb.peckAnim = 0;
+                const nextFruit = findAvailableFruitIndex();
+                if (nextFruit !== -1 && pb.timer > 2.5 && p.state !== STATE.PLAY_PLANT) {
+                    pb.targetFruit = nextFruit;
+                    pb.chirpAnim = 1;
+                    sfx.chirp();
+                } else {
+                    pb.timer = 0;
+                }
+            }
+
+            if (pb.timer <= 0 || weather.isRaining || weather.isNight || !PLANT_STAGES[pl.stage]?.fruit || p.state === STATE.PLAY_PLANT) {
+                const outDir = Math.random() < 0.5 ? -1 : 1;
+                pb.phase = 'FLY_OUT';
+                pb.progress = 0;
+                pb.peckAnim = 0;
+                pb.startX = pb.x;
+                pb.startY = pb.y;
+                pb.viaX = win.x + rand(-16, 16);
+                pb.viaY = win.y + win.h / 2 - 6;
+                pb.endX = outDir > 0 ? (win.x + win.w / 2 + 20) : (win.x - win.w / 2 - 20);
+                pb.endY = win.y - win.h / 2 + rand(2, 16);
+                pb.chirpAnim = 1;
+                sfx.chirp();
+            }
+        } else {
+            const hopWave = Math.sin(p.animTime * 5.5);
+            pb.hop = hopWave > 0.65 ? -Math.sin(((hopWave - 0.65) / 0.35) * Math.PI) * 3.2 : 0;
+            if (chance(0.008, dt)) pb.facing = -pb.facing;
+            if (chance(0.006, dt)) { pb.chirpAnim = 1; sfx.chirp(); }
+            if (pb.timer <= 0 || weather.isRaining || weather.isNight) {
+                const outDir = Math.random() < 0.5 ? -1 : 1;
+                pb.phase = 'FLY_OUT';
+                pb.progress = 0;
+                pb.facing = outDir;
+                pb.startX = pb.x;
+                pb.startY = pb.y;
+                pb.endX = outDir > 0 ? (win.x + win.w / 2 + 20) : (win.x - win.w / 2 - 20);
+                pb.endY = win.y - win.h / 2 + rand(2, 16);
+                pb.hop = 0;
+                pb.chirpAnim = 1;
+                sfx.chirp();
+            }
         }
     } else if (pb.phase === 'FLY_OUT') {
-        pb.progress += dt / 1.15;
-        const t = Math.min(1, pb.progress);
-        const easeX = Math.pow(t, 1.35);
-        const easeY = Math.pow(t, 1.55);
-        const pushDip = Math.sin(Math.min(1, t * 2.4) * Math.PI) * 4.5 * (1 - t);
-        pb.x = pb.startX + (pb.endX - pb.startX) * easeX;
-        pb.y = pb.startY + (pb.endY - pb.startY) * easeY + pushDip;
-        pb.scale = 1 - 0.35 * t;
-        pb.flap += 30 * dt;
-        if (t >= 1) {
-            pb.active = false;
-            pb.phase = 'HIDDEN';
-            pb.timer = rand(25, 45);
-            pb.scale = 1;
-            pb.hop = 0;
+        if (pb.spot === 'PLANT') {
+            pb.progress += dt / 1.4;
+            const t = Math.min(1, pb.progress);
+            if (t < 0.52) {
+                const u = t / 0.52;
+                pb.x = pb.startX + (pb.viaX - pb.startX) * u;
+                pb.y = pb.startY + (pb.viaY - pb.startY) * Math.pow(u, 0.85) - Math.sin(u * Math.PI) * 8;
+                pb.scale = 0.95;
+                pb.facing = pb.viaX >= pb.startX ? 1 : -1;
+            } else {
+                const u = (t - 0.52) / 0.48;
+                pb.x = pb.viaX + (pb.endX - pb.viaX) * u;
+                pb.y = pb.viaY + (pb.endY - pb.viaY) * Math.pow(u, 1.3);
+                pb.scale = 0.95 - 0.3 * u;
+                pb.facing = pb.endX >= pb.viaX ? 1 : -1;
+            }
+            pb.flap += 30 * dt;
+            if (t >= 1) {
+                pb.active = false;
+                pb.phase = 'HIDDEN';
+                pb.spot = 'WINDOW';
+                pb.timer = rand(20, 40);
+                pb.scale = 1;
+                pb.hop = 0;
+                pb.peckAnim = 0;
+            }
+        } else {
+            pb.progress += dt / 1.15;
+            const t = Math.min(1, pb.progress);
+            const easeX = Math.pow(t, 1.35);
+            const easeY = Math.pow(t, 1.55);
+            const pushDip = Math.sin(Math.min(1, t * 2.4) * Math.PI) * 4.5 * (1 - t);
+            pb.x = pb.startX + (pb.endX - pb.startX) * easeX;
+            pb.y = pb.startY + (pb.endY - pb.startY) * easeY + pushDip;
+            pb.scale = 1 - 0.35 * t;
+            pb.flap += 30 * dt;
+            if (t >= 1) {
+                pb.active = false;
+                pb.phase = 'HIDDEN';
+                pb.spot = 'WINDOW';
+                pb.timer = rand(25, 45);
+                pb.scale = 1;
+                pb.hop = 0;
+            }
         }
     }
 }
@@ -1333,7 +1505,17 @@ function updatePlant(dt, p) {
     const pl = worldObjects.plant;
     if (pl.growth < 1.15) pl.growth = Math.min(1.15, pl.growth + 0.0003 * dt);
     pl.timer -= dt;
-    if (pl.timer <= 0) { pl.stage = (pl.stage + 1) % PLANT_STAGES.length; pl.timer = rand(600, 900); }
+    if (PLANT_STAGES[pl.stage]?.fruit && pl.fruits.every(f => f <= 0) && !weather.perchedBird.active) {
+        pl.timer = Math.min(pl.timer, 5);
+    }
+    if (pl.timer <= 0) {
+        pl.stage = (pl.stage + 1) % PLANT_STAGES.length;
+        pl.timer = rand(600, 900);
+        if (PLANT_STAGES[pl.stage].fruit) {
+            pl.fruits = [1, 1, 1, 1];
+            weather.perchedBird.timer = Math.min(weather.perchedBird.timer, 4);
+        }
+    }
 
     const mature = pl.growth >= 0.85;
     if (mature && (PLANT_STAGES[pl.stage].shed || p.state === STATE.PLAY_PLANT) && chance(0.04, dt)) {
@@ -1613,7 +1795,8 @@ class SmartDog {
     // ================= สมองตัดสินใจ AI =================
     decideNextAction() {
         if (this.isBeingPetted || this.state === STATE.POOPING || this.state === STATE.EATING
-            || this.climbingState || this.bathJump || this.ropeHang || this.nightSnack || miniGame.active) return;
+            || this.climbingState || this.bathJump || this.ropeHang || this.ropeTry
+            || this.jumpOffset < 0 || this.airVX || this.nightSnack || miniGame.active) return;
 
         // หลับอยู่: นอนต่อจนพลังงานเต็ม (หรือจนกว่าจะเปิดไฟ)
         if (this.state === STATE.SLEEPING && (!lightOn || this.energy < 100)) { this.thinkTimer = 5; return; }
@@ -1673,11 +1856,15 @@ class SmartDog {
             }
         }
 
-        // 6. นกมาเกาะขอบหน้าต่าง -> สนใจนก
+        // 6. นกมาเกาะขอบหน้าต่างหรือต้นไม้ -> สนใจนก
         if (weather.perchedBird.active && weather.perchedBird.phase !== 'FLY_OUT' && Math.random() < 0.45) {
             this.getOffTable(); this.exitBathtub();
             this.state = STATE.WATCH_BIRD;
-            this.targetX = weather.perchedBird.perchX; this.targetZ = Z_MIN + 2;
+            if (weather.perchedBird.spot === 'PLANT') {
+                this.targetX = worldObjects.plant.x - 24; this.targetZ = worldObjects.plant.y + 6;
+            } else {
+                this.targetX = weather.perchedBird.perchX; this.targetZ = Z_MIN + 2;
+            }
             this.thoughtBubble = '🐦'; this.thinkTimer = 3.5;
             if (Math.random() < 0.5) sfx.bark(this.stage);
             return;
@@ -1750,10 +1937,18 @@ class SmartDog {
             case STATE.JUMP:
                 this.targetX = this.x; this.targetZ = this.z; this.jumpVel = -190;
                 this.thoughtBubble = '🎵'; this.thinkTimer = 2.2; sfx.bark(this.stage); break;
-            default:
-                this.targetX = this.x; this.targetZ = this.z;
+            default: {
+                // ห้ามนั่งหรือนอนตรงตำแหน่งเชือกห้อย ให้เดินขยับออกมาก่อน
+                const nearRope = !this.onTable && Math.abs(this.x - wo.rope.x) < 48 && this.z < FLOOR_BACK_Y + 34;
+                if (nearRope && (chosen === STATE.SIT_PLAY || chosen === STATE.LIE_PLAY || chosen === STATE.LICK)) {
+                    this.targetX = clamp(this.x - 65, 70, 340);
+                    this.targetZ = Math.max(this.z, 268);
+                } else {
+                    this.targetX = this.x; this.targetZ = this.z;
+                }
                 this.thoughtBubble = chosen === STATE.LICK ? '🧼' : '😊';
                 this.thinkTimer = 3.0;
+            }
         }
     }
 }
@@ -2033,9 +2228,31 @@ SmartDog.prototype.updateMovement = function (dt) {
     const tub = worldObjects.bathtub;
     if (this.state !== STATE.BITE_ROPE) { this.ropeTry = null; this.crouch = 0; }
 
+    // ถ้ากำลังกระโดดขึ้น/ลงอ่าง ปีนโต๊ะ ห้อยเชือก หรือลอยกลางอากาศ ห้ามเดินและห้ามเรียก onArrive ข้ามขั้น
+    if (this.bathJump || this.climbingState || this.ropeHang || this.airVX || this.jumpOffset < 0) {
+        this.isMoving = false;
+        if (this.state === STATE.BITE_ROPE && !this.bathJump && !this.climbingState && !this.ropeHang) {
+            this.updateRopeAttempt(dt);
+        }
+        return;
+    }
+    if (this.inBathtub) {
+        this.isMoving = false;
+        if (this.state === STATE.SWIMMING) this.onArrive(dt);
+        return;
+    }
+    if (this.onTable && Math.abs(this.x - worldObjects.table.x) > worldObjects.table.w / 2 + 8) {
+        this.onTable = false;
+    }
+    if (this.onTable) {
+        this.isMoving = false;
+        this.onArrive(dt);
+        return;
+    }
+
     const dx = this.targetX - this.x, dz = this.targetZ - this.z;
     const dist = Math.hypot(dx, dz);
-    this.isMoving = dist > 3 && !this.onTable && !this.inBathtub && !this.airVX;
+    this.isMoving = dist > 3;
 
     if (!this.isMoving) { this.onArrive(dt); return; }
 
@@ -2142,6 +2359,11 @@ SmartDog.prototype.onArrive = function (dt) {
             break;
 
         case STATE.GO_TABLE:
+            if (Math.hypot(this.x - wo.table.x, this.z - (wo.table.floorY + 8)) > 24 || this.inBathtub || this.bathJump || this.ropeHang) {
+                this.targetX = wo.table.x + rand(-12, 12);
+                this.targetZ = wo.table.floorY + 8;
+                break;
+            }
             if (this.stage === STAGE.PUPPY) {
                 this.climbingState = 'CLIMBING_UP'; this.climbProgress = 0; this.thoughtBubble = '💦';
             } else {
@@ -2169,7 +2391,13 @@ SmartDog.prototype.onArrive = function (dt) {
         case STATE.CARRY_BEAR:
         case STATE.CARRY_BONE: {
             const isBear = this.state === STATE.CARRY_BEAR;
-            (isBear ? wo.bear : wo.bone).carried = true;
+            const item = isBear ? wo.bear : wo.bone;
+            if (Math.hypot(this.x - item.x, this.z - clamp(item.y, Z_MIN, Z_MAX)) > 20 || this.inBathtub || this.bathJump || this.onTable || this.ropeHang) {
+                this.targetX = item.x;
+                this.targetZ = clamp(item.y, Z_MIN, Z_MAX);
+                break;
+            }
+            item.carried = true;
             this.state = STATE.WANDER;
             this.targetX = rand(80, W - 120); this.targetZ = rand(FLOOR_BACK_Y + 15, FLOOR_FRONT_Y - 10);
             this.thoughtBubble = isBear ? '🧸' : '🦴'; this.thinkTimer = isBear ? 4.5 : 5.0;
@@ -2361,36 +2589,53 @@ function drawStaticRoom(c) {
 }
 
 // ---------- หน้าต่าง ----------
+function isBirdInOuterSky(pb) {
+    if (!pb.active) return false;
+    if (pb.spot === 'PLANT') {
+        return (pb.phase === 'FLY_IN' && pb.progress < 0.38) || (pb.phase === 'FLY_OUT' && pb.progress > 0.58);
+    }
+    return (pb.phase === 'FLY_IN' && pb.progress < 0.78) || (pb.phase === 'FLY_OUT' && pb.progress > 0.22);
+}
+
 function drawPerchedBirdSprite(c, pb) {
     const isFlying = pb.phase === 'FLY_IN' || pb.phase === 'FLY_OUT';
     const s = pb.scale || 1;
     const by = pb.y + (pb.phase === 'PERCHED' ? pb.hop : 0);
 
-    // เงาบนขอบหน้าต่างเมื่อนกอยู่ใกล้ขอบเกาะ
-    const distToSill = Math.max(0, pb.perchY - by);
-    if (distToSill < 28 && pb.x >= worldObjects.window.x - 52 && pb.x <= worldObjects.window.x + 52) {
-        const shAlpha = (1 - distToSill / 28) * 0.28;
-        const shScale = (1 - distToSill / 40) * s;
-        c.fillStyle = `rgba(0, 0, 0, ${shAlpha})`;
+    // เงาบนขอบหน้าต่างหรือบนพุ่มไม้
+    if (pb.spot === 'PLANT' && pb.phase === 'PERCHED') {
+        c.fillStyle = 'rgba(0, 0, 0, 0.22)';
         c.beginPath();
-        c.ellipse(pb.x, pb.perchY + 4, 6.5 * shScale, 1.8 * shScale, 0, 0, Math.PI * 2);
+        c.ellipse(pb.x, by + 4, 5.5 * s, 1.8 * s, 0, 0, Math.PI * 2);
         c.fill();
+    } else if (pb.spot === 'WINDOW') {
+        const distToSill = Math.max(0, pb.perchY - by);
+        if (distToSill < 28 && pb.x >= worldObjects.window.x - 52 && pb.x <= worldObjects.window.x + 52) {
+            const shAlpha = (1 - distToSill / 28) * 0.28;
+            const shScale = (1 - distToSill / 40) * s;
+            c.fillStyle = `rgba(0, 0, 0, ${shAlpha})`;
+            c.beginPath();
+            c.ellipse(pb.x, pb.perchY + 4, 6.5 * shScale, 1.8 * shScale, 0, 0, Math.PI * 2);
+            c.fill();
+        }
     }
 
     c.save();
     c.translate(pb.x, by);
     c.scale((pb.facing || 1) * s, s);
 
-    // มุมเอียงลำตัวตามจังหวะบินเข้า-บินออก
+    // มุมเอียงลำตัวตามจังหวะบินเข้า-บินออก หรือจิกกินผลไม้
     let pitch = 0;
-    if (pb.phase === 'FLY_IN') {
+    if (pb.phase === 'PERCHED' && pb.spot === 'PLANT') {
+        pitch = (pb.peckAnim || 0) * 0.42;                                       // ก้มจิกผลไม้
+    } else if (pb.phase === 'FLY_IN') {
         pitch = pb.progress < 0.7 ? 0.18 : -0.22 * ((pb.progress - 0.7) / 0.3); // เชิดอกเบรกก่อนลงเกาะ
     } else if (pb.phase === 'FLY_OUT') {
         pitch = -0.28 * Math.min(1, pb.progress * 1.8);                          // เชิดหัวบินขึ้นฟ้า
     }
     c.rotate(pitch);
 
-    // ขาเกาะขอบหน้าต่าง (แสดงเมื่อเกาะอยู่ หรือกำลังกางขาลงจอด)
+    // ขาเกาะ (แสดงเมื่อเกาะอยู่ หรือกำลังกางขาลงจอด)
     const showLegs = pb.phase === 'PERCHED' || (pb.phase === 'FLY_IN' && pb.progress > 0.65) || (pb.phase === 'FLY_OUT' && pb.progress < 0.25);
     if (showLegs) {
         const legExt = pb.phase === 'PERCHED' ? 1 : (pb.phase === 'FLY_IN' ? (pb.progress - 0.65) / 0.35 : 1 - pb.progress / 0.25);
@@ -2459,8 +2704,8 @@ function drawPerchedBirdSprite(c, pb) {
     c.fillStyle = '#00a8ff';
     c.beginPath(); c.arc(4.2, -3.8, 3.6, 0, Math.PI * 2); c.fill();
 
-    // จะงอยปาก (อ้าปากเมื่อร้องจิ๊บๆ)
-    const beakOpen = pb.chirpAnim > 0 ? Math.sin(pb.chirpAnim * Math.PI * 3) * 1.1 : 0;
+    // จะงอยปาก (อ้าปากเมื่อร้องจิ๊บๆ หรือจิกกินผลไม้)
+    const beakOpen = pb.peckAnim > 0 ? pb.peckAnim * 1.15 : (pb.chirpAnim > 0 ? Math.sin(pb.chirpAnim * Math.PI * 3) * 1.1 : 0);
     c.fillStyle = '#fbc531';
     c.beginPath();
     c.moveTo(7.1, -4.8);
@@ -2500,10 +2745,7 @@ function drawWindow(c) {
     const win = worldObjects.window;
     const L = win.x - win.w / 2, T = win.y - win.h / 2;
     const pb = weather.perchedBird;
-    const birdInSky = pb.active && (
-        (pb.phase === 'FLY_IN' && pb.progress < 0.78) ||
-        (pb.phase === 'FLY_OUT' && pb.progress > 0.22)
-    );
+    const birdInSky = isBirdInOuterSky(pb);
 
     c.save();
     c.beginPath(); c.roundRect(L, T, win.w, win.h, 8); c.clip();
@@ -2540,7 +2782,7 @@ function drawWindow(c) {
     c.stroke();
     c.restore();
 
-    if (pb.active && !birdInSky) {
+    if (pb.active && !birdInSky && pb.spot === 'WINDOW') {
         drawPerchedBirdSprite(c, pb);
     }
 }
@@ -2609,6 +2851,20 @@ function drawPlant(c, p) {
         c.fillStyle = '#ff7675';
         [[-8, -68], [9, -62], [0, -52], [-10, -50]].forEach(([ox, oy]) => { c.beginPath(); c.arc(ox + shake, oy, 3.8, 0, Math.PI * 2); c.fill(); });
     }
+    if (info.fruit) {
+        FRUIT_SLOTS.forEach(([ox, oy], i) => {
+            const amt = pl.fruits[i] ?? 0;
+            if (amt <= 0) return;
+            const r = 4.6 * (0.35 + 0.65 * amt);
+            const fx = ox + shake, fy = oy;
+            c.strokeStyle = '#5d4037'; c.lineWidth = 1.2;
+            c.beginPath(); c.moveTo(fx, fy - r); c.lineTo(fx + 1, fy - r - 2.5); c.stroke();
+            c.fillStyle = '#e74c3c';
+            c.beginPath(); c.arc(fx, fy, r, 0, Math.PI * 2); c.fill();
+            c.fillStyle = '#ff9f7f';
+            c.beginPath(); c.arc(fx - r * 0.3, fy - r * 0.3, r * 0.32, 0, Math.PI * 2); c.fill();
+        });
+    }
     c.restore();
     c.fillStyle = '#d35400';
     c.beginPath(); c.moveTo(-15, -24); c.lineTo(15, -24); c.lineTo(11, 0); c.lineTo(-11, 0); c.closePath(); c.fill();
@@ -2621,6 +2877,11 @@ function drawPlant(c, p) {
         c.beginPath(); c.ellipse(lf.x, lf.y, 4, 2.5, 0.4, 0, Math.PI * 2); c.fill();
     }
     c.restore();
+
+    const pb = weather.perchedBird;
+    if (pb.active && !isBirdInOuterSky(pb) && pb.spot === 'PLANT') {
+        drawPerchedBirdSprite(c, pb);
+    }
 }
 
 function drawBedAndBowl(c) {
