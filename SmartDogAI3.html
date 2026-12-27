@@ -538,6 +538,10 @@ const park = {
     stars: Array.from({ length: 22 }, (_, i) => ({ x: (i * 53 + 29) % W, y: 14 + (i * 37) % 105, r: 0.9 + (i % 3) * 0.5 })),
     raindrops: Array.from({ length: 65 }, () => ({ x: Math.random() * W, y: Math.random() * H, speed: 240 + Math.random() * 80 })),
     birds: [],
+    fruits: [],
+    blueBall: { x: 200, y: 268, z: 278, vx: 0, vy: 0, vz: 0, radius: 9, rotation: 0, spin: 0 },
+    ballKickCd: 0,
+    friendKickCd: 0,
     friend: {
         active: false, phase: 'NONE', // 'NONE' | 'ENTER' | 'PLAY' | 'LEAVE'
         timer: 10, playTimer: 0, x: -40, z: 274, targetX: 200, targetZ: 274,
@@ -3636,13 +3640,169 @@ function pickParkBirdFlight(b) {
     b.facing = b.targetX >= b.x ? 1 : -1;
 }
 
+function initParkFruits() {
+    park.fruits = [];
+    const offsets = [[-16, -74], [14, -70], [-3, -60], [18, -58]];
+    park.trees.forEach((tr, ti) => {
+        const count = 2 + Math.floor(Math.random() * 2); // ต้นละ 2-3 ลูก
+        for (let i = 0; i < count; i++) {
+            const [ox, oy] = offsets[i];
+            park.fruits.push({
+                treeIdx: ti, ox, oy,
+                x: tr.x + ox * tr.s, y: tr.y + oy * tr.s,
+                z: tr.y + rand(14, 34), vx: 0, vy: 0, vz: 0,
+                state: 'TREE', amt: 1, r: 4.6,
+                fallTimer: rand(16, 48)
+            });
+        }
+    });
+}
+
+function dropParkFruit(f, initVx = 0, initVy = -20) {
+    if (f.state !== 'TREE') return;
+    const tr = park.trees[f.treeIdx];
+    f.state = 'FALLING';
+    f.vx = initVx || rand(-18, 18);
+    f.vy = initVy;
+    f.vz = rand(-10, 15);
+    f.z = clamp(tr.y + rand(16, 36), 248, 294);
+}
+
+function updateParkFruits(dt, p) {
+    for (let i = park.fruits.length - 1; i >= 0; i--) {
+        const f = park.fruits[i];
+        if (f.state === 'TREE') {
+            if (f.amt <= 0) { park.fruits.splice(i, 1); continue; }
+            f.fallTimer -= dt;
+            if (f.fallTimer <= 0) dropParkFruit(f, rand(-16, 16), 0);
+        } else if (f.state === 'FALLING') {
+            f.vy += 420 * dt;
+            f.x = clamp(f.x + f.vx * dt, 20, W - 20);
+            f.y += f.vy * dt;
+            f.z = clamp(f.z + f.vz * dt, 246, 296);
+            const floorY = f.z - f.r;
+            if (f.y >= floorY) {
+                f.y = floorY;
+                if (Math.abs(f.vy) > 45) {
+                    f.vy = -f.vy * 0.42;
+                    f.vx *= 0.65; f.vz *= 0.65;
+                    sfx.bounce();
+                } else {
+                    f.vy = 0; f.vx = 0; f.vz = 0;
+                    f.state = 'GROUND';
+                }
+            }
+        }
+    }
+    // สุนัขเดินเข้าไปกินผลไม้ที่ตกอยู่บนพื้น (+10% ความหิว)
+    if (park.mode === 'PARK' && !park.onBench && !park.benchJump) {
+        for (let i = park.fruits.length - 1; i >= 0; i--) {
+            const f = park.fruits[i];
+            if (f.state === 'GROUND' && Math.hypot(p.x - f.x, p.z - f.z) < 22) {
+                park.fruits.splice(i, 1);
+                p.hunger = clamp(p.hunger + 10, 0, 100);
+                p.thoughtBubble = '🍎😋'; p.thinkTimer = 1.8;
+                sfx.chomp();
+                saveGame(p);
+                break;
+            }
+        }
+    }
+}
+
+function updateParkBlueBall(dt, p) {
+    const b = park.blueBall;
+    const subDt = dt / 3;
+    const minZ = 240, maxZ = 300;
+    const bench = park.bench;
+
+    for (let s = 0; s < 3; s++) {
+        b.vy += 480 * subDt;
+        b.x += b.vx * subDt;
+        b.y += b.vy * subDt;
+        b.z += b.vz * subDt;
+        b.spin = b.spin * 0.85 + ((b.vx + b.vz * 0.45) / b.radius) * 0.15;
+        b.rotation += b.spin * subDt;
+
+        if (b.z < minZ) { b.z = minZ; if (Math.abs(b.vz) > 15) sfx.bounce(); b.vz = Math.abs(b.vz) * 0.82; }
+        else if (b.z > maxZ) { b.z = maxZ; if (Math.abs(b.vz) > 15) sfx.bounce(); b.vz = -Math.abs(b.vz) * 0.82; }
+
+        const r = ballRadiusAt(b.radius, b.z);
+        if (b.y - r < 4) { b.y = 4 + r; if (b.vy < -15) sfx.bounce(); b.vy = Math.abs(b.vy) * 0.72; }
+
+        // ชนเก้าอี้สวนสาธารณะ (ที่นั่ง พนักพิง ขาเก้าอี้)
+        if (Math.abs(b.z - bench.floorY) < 20 + r * 0.45) {
+            const L = bench.x - bench.w / 2, R = bench.x + bench.w / 2;
+            collideBallWithBox(b, r, L, bench.y, R, bench.y + bench.h, 0.74);
+            collideBallWithBox(b, r, L + 4, bench.y - 22, R - 4, bench.y - 4, 0.72);
+            collideBallWithBox(b, r, L + 10, bench.y + 6, L + 16, bench.floorY, 0.72);
+            collideBallWithBox(b, r, R - 16, bench.y + 6, R - 10, bench.floorY, 0.72);
+        }
+
+        // ชนลำต้นของต้นไม้ทุกต้นในสวน
+        for (const tr of park.trees) {
+            collideBallWithCylinder(b, r, tr.x, tr.y, 9 * tr.s, 10, tr.y - 62 * tr.s, 0.76);
+        }
+
+        // ชนผลไม้บนต้นไม้ -> ผลไม้หลุดตกลงพื้น!
+        for (const f of park.fruits) {
+            if (f.state !== 'TREE') continue;
+            const d = Math.hypot(b.x - f.x, b.y - f.y);
+            if (d < r + f.r + 5) {
+                dropParkFruit(f, b.vx * 0.3 + rand(-25, 25), -35);
+                b.vx *= -0.55; b.vy = Math.max(40, Math.abs(b.vy) * 0.45);
+                sfx.bounce();
+            }
+        }
+
+        // พื้นสนามหญ้า / ทางเดิน
+        const floorY = b.z - r;
+        if (b.y >= floorY) {
+            b.y = floorY;
+            if (Math.abs(b.vy) > 30) { b.vy = -b.vy * 0.72; sfx.bounce(); } else b.vy = 0;
+            const fr = Math.pow(0.45, subDt);
+            b.vx *= fr; b.vz *= fr;
+            if (Math.hypot(b.vx, b.vz) < 2.5) { b.vx = 0; b.vz = 0; b.spin *= 0.8; }
+        }
+
+        // ขอบซ้าย-ขวา
+        if (b.x - r < 15) { b.x = 15 + r; if (Math.abs(b.vx) > 15) sfx.bounce(); b.vx = Math.abs(b.vx) * 0.82; }
+        else if (b.x + r > W - 15) { b.x = W - 15 - r; if (Math.abs(b.vx) > 15) sfx.bounce(); b.vx = -Math.abs(b.vx) * 0.82; }
+    }
+
+    // สุนัขของเราเตะลูกบอลสีน้ำเงิน
+    if (park.ballKickCd > 0) park.ballKickCd -= dt;
+    if (park.ballKickCd <= 0 && !park.onBench && !park.benchJump
+        && Math.hypot(b.x - p.x, b.z - p.z) < 26 && Math.abs(b.y - (p.z - 10)) < 28) {
+        const dir = b.x >= p.x ? 1 : -1;
+        b.vx = dir * rand(150, 260);
+        b.vy = -rand(210, 340);
+        b.vz = (Math.random() < 0.5 ? -1 : 1) * rand(90, 175);
+        p.jumpOffset = -12; sfx.bounce();
+        park.ballKickCd = 0.45;
+    }
+
+    // ลูกสุนัขเพื่อนเตะลูกบอลสีน้ำเงิน
+    const fr = park.friend;
+    if (park.friendKickCd > 0) park.friendKickCd -= dt;
+    if (fr.active && fr.phase === 'PLAY' && park.friendKickCd <= 0
+        && Math.hypot(b.x - fr.x, b.z - fr.z) < 24 && Math.abs(b.y - (fr.z - 10)) < 28) {
+        const dir = b.x >= fr.x ? 1 : -1;
+        b.vx = dir * rand(140, 240);
+        b.vy = -rand(195, 315);
+        b.vz = (Math.random() < 0.5 ? -1 : 1) * rand(85, 165);
+        fr.jumpVel = -140; sfx.bounce();
+        park.friendKickCd = 0.5;
+    }
+}
+
 function togglePark() {
     if (park.mode === 'HOME') {
         if (pet.hunger < 20 || pet.energy < 20) { showToast('⚠️ ความหิวและพลังต้องไม่ต่ำกว่า 20% จึงจะออกนอกบ้านได้'); return; }
         if (pet.isSick || !lightOn || miniGame.active) return;
         pet.getOffTable(); pet.exitBathtub(); pet.releaseRope(false);
         pet.isBeingPetted = false; pet.nightSnack = false; pet.ropeTry = null;
-        pet.jumpOffset = 0; pet.jumpVel = 0; pet.airVX = 0;
+        if (!pet.bathJump) { pet.jumpOffset = 0; pet.jumpVel = 0; pet.airVX = 0; }
         park.mode = 'WALKING_OUT';
         pet.state = STATE.WANDER;
         pet.targetX = W + 45; pet.targetZ = 272;
@@ -3675,6 +3835,8 @@ function enterParkScene(p) {
     park.onBench = false;
     park.benchJump = null;
     initParkBirds();
+    initParkFruits();
+    Object.assign(park.blueBall, { x: 210, y: 268, z: 278, vx: 0, vy: 0, vz: 0, rotation: 0, spin: 0 });
     Object.assign(park.friend, { active: false, phase: 'NONE', timer: rand(8, 16), playTimer: 0, jumpOffset: 0, jumpVel: 0 });
     p.x = -24; p.z = 274;
     p.targetX = 140; p.targetZ = 274;
@@ -3767,8 +3929,23 @@ function updatePark(dt, p) {
     p.updateNeeds(dt);
     p.updateAirborne(dt);
 
-    // เดินออกจากห้องไปทางขวา
+    // เดินออกจากห้องไปทางขวา (ถ้าอยู่ในอ่างอาบน้ำ ให้กระโดดออกจากอ่างก่อนแล้วค่อยเดินออกไป)
     if (park.mode === 'WALKING_OUT') {
+        if (p.bathJump) {
+            const bj = p.bathJump;
+            bj.progress += dt * 1.8;
+            const t = Math.min(1, bj.progress);
+            p.x = bj.startX + (bj.endX - bj.startX) * t;
+            p.z = bj.startZ + (bj.endZ - bj.startZ) * t;
+            p.jumpOffset = -Math.sin(t * Math.PI) * 38;
+            p.viewDir = 'SIDE'; p.facing = -1;
+            if (t >= 1) {
+                p.jumpOffset = 0; p.inBathtub = false;
+                p.x = bj.endX; p.z = bj.endZ;
+                p.bathJump = null; p.spawnDust(); sfx.purr();
+            }
+            return;
+        }
         const speed = 78 * p.getProportions().speedMult;
         p.x += speed * dt;
         p.z += (272 - p.z) * Math.min(1, dt * 4);
@@ -3788,7 +3965,7 @@ function updatePark(dt, p) {
     for (const b of park.birds) {
         if (b.chirpAnim > 0) b.chirpAnim = Math.max(0, b.chirpAnim - dt * 4);
         if (b.phase === 'FLY') {
-            b.flap += 24 * dt; b.hop = 0;
+            b.flap += 24 * dt; b.hop = 0; b.peckAnim = 0;
             const dx = b.targetX - b.x, dy = b.targetY - b.y;
             const d = Math.hypot(dx, dy);
             const spd = 72;
@@ -3806,13 +3983,25 @@ function updatePark(dt, p) {
             }
         } else {
             b.timer -= dt; b.flap += 5 * dt;
-            const hw = Math.sin(p.animTime * 5 + b.treeIdx);
-            b.hop = hw > 0.7 ? -Math.sin(((hw - 0.7) / 0.3) * Math.PI) * 2.6 : 0;
-            if (chance(0.008, dt)) b.facing = -b.facing;
+            const fruitOnTree = park.fruits.find(f => f.state === 'TREE' && f.treeIdx === b.treeIdx && f.amt > 0);
+            if (fruitOnTree && Math.hypot(b.x - fruitOnTree.x, b.y - fruitOnTree.y) < 34) {
+                b.facing = fruitOnTree.x < b.x ? -1 : 1;
+                const pw = Math.sin(p.animTime * 11 + b.treeIdx);
+                b.peckAnim = pw > 0.25 ? (pw - 0.25) / 0.75 : 0;
+                fruitOnTree.amt = Math.max(0, fruitOnTree.amt - dt * 0.16);
+                b.hop = 0;
+            } else {
+                b.peckAnim = 0;
+                const hw = Math.sin(p.animTime * 5 + b.treeIdx);
+                b.hop = hw > 0.7 ? -Math.sin(((hw - 0.7) / 0.3) * Math.PI) * 2.6 : 0;
+                if (chance(0.008, dt)) b.facing = -b.facing;
+            }
             if (b.timer <= 0) pickParkBirdFlight(b);
         }
     }
 
+    updateParkFruits(dt, p);
+    updateParkBlueBall(dt, p);
     updateParkFriend(dt, p);
 
     // กระโดดขึ้น/ลงเก้าอี้สวนสาธารณะอย่างสมจริง
@@ -3883,17 +4072,26 @@ function updatePark(dt, p) {
             sfx.bounce();
             return;
         }
-        if (park.friend.active && park.friend.phase === 'PLAY') {
+        const groundFruit = park.fruits.find(f => f.state === 'GROUND');
+        if (groundFruit && p.hunger < 95) {
+            p.state = STATE.GOING_TO_EAT;
+            p.targetX = groundFruit.x; p.targetZ = clamp(groundFruit.z, 254, 296);
+            p.thoughtBubble = '🍎'; p.thinkTimer = 4.5;
+        } else if (Math.random() < 0.34) {
+            p.state = STATE.PLAYING;
+            p.targetX = park.blueBall.x; p.targetZ = clamp(park.blueBall.z, 254, 296);
+            p.thoughtBubble = '🔵'; p.thinkTimer = rand(2.2, 3.8);
+        } else if (park.friend.active && park.friend.phase === 'PLAY') {
             p.state = STATE.PLAYING;
             p.targetX = clamp(park.friend.x + rand(-40, 40), 45, W - 45);
             p.targetZ = clamp(park.friend.z + rand(-14, 14), 258, 294);
             p.thoughtBubble = '🐶💕'; p.thinkTimer = rand(1.4, 2.5);
             if (p.jumpOffset === 0 && Math.random() < 0.55) { p.jumpVel = -175; sfx.bark(p.stage); }
-        } else if (Math.random() < 0.28) {
+        } else if (Math.random() < 0.25) {
             p.state = STATE.GO_TABLE; // เดินไปหน้าเก้าอี้เพื่อกระโดดขึ้นนั่ง
             p.targetX = park.bench.x + rand(-26, 26); p.targetZ = park.bench.floorY + 12;
             p.thoughtBubble = '🪑'; p.thinkTimer = 6;
-        } else if (Math.random() < 0.22) {
+        } else if (Math.random() < 0.2) {
             p.state = STATE.JUMP;
             p.targetX = p.x; p.targetZ = p.z;
             if (p.jumpOffset === 0) { p.jumpVel = -185; sfx.bark(p.stage); }
@@ -4003,6 +4201,39 @@ function drawFriendPuppy(c) {
     c.restore();
 }
 
+function drawParkFruitSprite(c, f) {
+    const r = f.r * (0.35 + 0.65 * (f.amt ?? 1));
+    if (f.state !== 'TREE') {
+        const hAbove = Math.max(0, (f.z - r) - f.y);
+        const sh = Math.max(0.4, 1 - hAbove / 140);
+        c.fillStyle = `rgba(0,0,0,${0.22 * sh})`;
+        c.beginPath(); c.ellipse(f.x, f.z, r * 1.1 * sh, r * 0.4 * sh, 0, 0, Math.PI * 2); c.fill();
+    }
+    c.strokeStyle = '#5d4037'; c.lineWidth = 1.2;
+    c.beginPath(); c.moveTo(f.x, f.y - r); c.lineTo(f.x + 1, f.y - r - 2.5); c.stroke();
+    c.fillStyle = '#e74c3c';
+    c.beginPath(); c.arc(f.x, f.y, r, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#ff9f7f';
+    c.beginPath(); c.arc(f.x - r * 0.3, f.y - r * 0.3, r * 0.32, 0, Math.PI * 2); c.fill();
+}
+
+function drawParkBlueBall(c) {
+    const b = park.blueBall;
+    const r = ballRadiusAt(b.radius, b.z);
+    const hAbove = Math.max(0, (b.z - r) - b.y);
+    const shS = Math.max(0.45, 1 - hAbove / 160);
+    c.fillStyle = `rgba(0, 0, 0, ${Math.max(0.1, 0.28 - hAbove / 250)})`;
+    c.beginPath(); c.ellipse(b.x, b.z, r * 1.1 * shS, r * 0.4 * shS, 0, 0, Math.PI * 2); c.fill();
+
+    c.save(); c.translate(b.x, b.y); c.rotate(b.rotation);
+    c.fillStyle = '#0984e3'; c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(255, 255, 255, 0.78)'; c.lineWidth = Math.max(1.4, r * 0.22);
+    c.beginPath(); c.ellipse(0, 0, r * 0.36, r - 1, 0, 0, Math.PI * 2); c.stroke();
+    c.restore();
+    c.fillStyle = 'rgba(255, 255, 255, 0.75)';
+    c.beginPath(); c.arc(b.x - r * 0.33, b.y - r * 0.33, r * 0.28, 0, Math.PI * 2); c.fill();
+}
+
 function drawParkScene(c, p) {
     const night = weather.isNight, rain = weather.isRaining;
     // ท้องฟ้า
@@ -4044,19 +4275,22 @@ function drawParkScene(c, p) {
     c.fillStyle = night ? '#535c68' : '#ced6e0';
     for (let x = 10; x < W; x += 48) { c.fillRect(x, 265, 36, 12); c.fillRect(x + 20, 281, 34, 12); }
 
-    // ต้นไม้หลายต้น
+    // ต้นไม้หลายต้น และผลไม้บนต้นไม้
     for (const tr of park.trees) drawParkTree(c, tr);
+    for (const f of park.fruits) { if (f.state === 'TREE') drawParkFruitSprite(c, f); }
 
     // นก 2-5 ตัวในสวน (บินและเกาะต้นไม้)
     for (const b of park.birds) {
-        drawPerchedBirdSprite(c, { ...b, phase: b.phase === 'FLY' ? 'FLY_IN' : 'PERCHED', spot: 'PLANT', progress: 0.5, peckAnim: 0 });
+        drawPerchedBirdSprite(c, { ...b, phase: b.phase === 'FLY' ? 'FLY_IN' : 'PERCHED', spot: 'PLANT', progress: 0.5, peckAnim: b.peckAnim || 0 });
     }
 
-    // เรียงความลึก เก้าอี้ สุนัขเรา และลูกสุนัขเพื่อน
+    // เรียงความลึก เก้าอี้ ลูกบอลสีน้ำเงิน ผลไม้ที่ตกพื้น สุนัขเรา และลูกสุนัขเพื่อน
     const items = [
         { z: park.bench.floorY, draw: () => drawParkBench(c) },
+        { z: park.blueBall.z, draw: () => drawParkBlueBall(c) },
         { z: (park.onBench ? park.bench.floorY + 0.5 : p.z) + 0.01, draw: () => p.drawDog(c) }
     ];
+    for (const f of park.fruits) { if (f.state !== 'TREE') items.push({ z: f.z, draw: () => drawParkFruitSprite(c, f) }); }
     if (park.friend.active) items.push({ z: park.friend.z, draw: () => drawFriendPuppy(c) });
     items.sort((a, b) => a.z - b.z);
     for (const it of items) it.draw();
@@ -4136,6 +4370,17 @@ function handlePetInteraction(e, isClick) {
         if (isClick && miniGame.phase === 'CHOICE') {
             if (inRect(mx, my, MG_BTN.left)) guessDirection(-1);
             else if (inRect(mx, my, MG_BTN.right)) guessDirection(1);
+        }
+        return;
+    }
+
+    if (park.mode === 'PARK') {
+        const bb = park.blueBall;
+        if (isClick && Math.hypot(mx - bb.x, my - bb.y) < 26) {
+            const dir = bb.x >= mx ? 1 : -1;
+            bb.vx = dir * rand(170, 280); bb.vy = -rand(230, 350);
+            bb.vz = (Math.random() < 0.5 ? -1 : 1) * rand(100, 185);
+            sfx.bounce();
         }
         return;
     }
