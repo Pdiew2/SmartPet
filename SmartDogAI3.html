@@ -539,6 +539,7 @@ const park = {
     raindrops: Array.from({ length: 65 }, () => ({ x: Math.random() * W, y: Math.random() * H, speed: 240 + Math.random() * 80 })),
     birds: [],
     fruits: [],
+    eatingFruit: null,
     blueBall: { x: 200, y: 268, z: 278, vx: 0, vy: 0, vz: 0, radius: 9, rotation: 0, spin: 0 },
     ballKickCd: 0,
     friendKickCd: 0,
@@ -3694,16 +3695,19 @@ function updateParkFruits(dt, p) {
             }
         }
     }
-    // สุนัขเดินเข้าไปกินผลไม้ที่ตกอยู่บนพื้น (+10% ความหิว)
-    if (park.mode === 'PARK' && !park.onBench && !park.benchJump) {
+    // สุนัขเดินเข้าไปก้มลงกินผลไม้ที่ตกอยู่บนพื้น (+10% ความหิว)
+    if (park.mode === 'PARK' && !park.onBench && !park.benchJump && !park.eatingFruit) {
         for (let i = park.fruits.length - 1; i >= 0; i--) {
             const f = park.fruits[i];
             if (f.state === 'GROUND' && Math.hypot(p.x - f.x, p.z - f.z) < 22) {
-                park.fruits.splice(i, 1);
-                p.hunger = clamp(p.hunger + 10, 0, 100);
-                p.thoughtBubble = '🍎😋'; p.thinkTimer = 1.8;
-                sfx.chomp();
-                saveGame(p);
+                park.eatingFruit = { fruit: f, timer: 1.6 };
+                p.state = STATE.EATING;
+                p.viewDir = 'SIDE';
+                p.facing = f.x >= p.x ? 1 : -1;
+                p.isMoving = false;
+                p.targetX = p.x; p.targetZ = p.z;
+                p.thoughtBubble = '🍎😋';
+                p.eatSoundTimer = 0;
                 break;
             }
         }
@@ -3770,14 +3774,15 @@ function updateParkBlueBall(dt, p) {
         else if (b.x + r > W - 15) { b.x = W - 15 - r; if (Math.abs(b.vx) > 15) sfx.bounce(); b.vx = -Math.abs(b.vx) * 0.82; }
     }
 
-    // สุนัขของเราเตะลูกบอลสีน้ำเงิน
+    // สุนัขของเราเตะลูกบอลสีน้ำเงิน (ความสุขเพิ่ม 2 เท่า = +6%)
     if (park.ballKickCd > 0) park.ballKickCd -= dt;
-    if (park.ballKickCd <= 0 && !park.onBench && !park.benchJump
+    if (park.ballKickCd <= 0 && !park.onBench && !park.benchJump && !park.eatingFruit
         && Math.hypot(b.x - p.x, b.z - p.z) < 26 && Math.abs(b.y - (p.z - 10)) < 28) {
         const dir = b.x >= p.x ? 1 : -1;
         b.vx = dir * rand(150, 260);
         b.vy = -rand(210, 340);
         b.vz = (Math.random() < 0.5 ? -1 : 1) * rand(90, 175);
+        p.fun = clamp(p.fun + 6, 0, 100);
         p.jumpOffset = -12; sfx.bounce();
         park.ballKickCd = 0.45;
     }
@@ -3817,6 +3822,7 @@ function togglePark() {
 function startWalkHome(reasonMsg = '') {
     if (park.mode !== 'PARK') return;
     park.mode = 'WALKING_IN';
+    park.eatingFruit = null;
     if (park.onBench && !park.benchJump) {
         park.benchJump = { type: 'DOWN', progress: 0, startX: pet.x, startZ: park.bench.floorY, endX: pet.x - 16, endZ: 274 };
         pet.facing = -1; pet.viewDir = 'SIDE';
@@ -3834,6 +3840,7 @@ function enterParkScene(p) {
     park.bonusTimer = 0;
     park.onBench = false;
     park.benchJump = null;
+    park.eatingFruit = null;
     initParkBirds();
     initParkFruits();
     Object.assign(park.blueBall, { x: 210, y: 268, z: 278, vx: 0, vy: 0, vz: 0, rotation: 0, spin: 0 });
@@ -4042,13 +4049,14 @@ function updatePark(dt, p) {
         return;
     }
 
-    // โบนัสความสุขและความสนิท +1% ทุกๆ 10 วินาที
+    // โบนัสความสุขและความสนิท +1% ทุกๆ 10 วินาที (ถ้าเล่นกับลูกสุนัขเพิ่ม 1.5 เท่า)
     park.elapsed += dt;
     park.bonusTimer += dt;
     if (park.bonusTimer >= 10) {
         park.bonusTimer -= 10;
-        p.fun = clamp(p.fun + 1, 0, 100);
-        p.bond = clamp(p.bond + 1, 0, 100);
+        const mult = (park.friend.active && park.friend.phase === 'PLAY') ? 1.5 : 1;
+        p.fun = clamp(p.fun + 1 * mult, 0, 100);
+        p.bond = clamp(p.bond + 1 * mult, 0, 100);
         pushLimited(p.hearts, { x: p.x + rand(-10, 10), y: p.z - 40, vy: -32, alpha: 1, size: 13 });
         saveGame(p);
     }
@@ -4060,6 +4068,30 @@ function updatePark(dt, p) {
     }
     if (p.hunger < 5 || p.energy < 5) {
         startWalkHome('🏠 น้องหมาหิวหรือเหนื่อยแล้ว เดินกลับเข้าบ้านเอง');
+        return;
+    }
+
+    // ก้มลงกินผลไม้ที่ตกพื้นอย่างสมจริง
+    if (park.eatingFruit) {
+        const ef = park.eatingFruit;
+        ef.timer -= dt;
+        p.state = STATE.EATING;
+        p.viewDir = 'SIDE';
+        p.facing = ef.fruit.x >= p.x ? 1 : -1;
+        p.isMoving = false;
+        p.thoughtBubble = '🍎😋';
+        ef.fruit.amt = clamp(ef.timer / 1.6, 0.2, 1);
+        if (p.eatSoundTimer <= 0) { sfx.chomp(); p.eatSoundTimer = 0.45; }
+        if (ef.timer <= 0) {
+            const idx = park.fruits.indexOf(ef.fruit);
+            if (idx !== -1) park.fruits.splice(idx, 1);
+            p.hunger = clamp(p.hunger + 10, 0, 100);
+            park.eatingFruit = null;
+            p.state = STATE.IDLE;
+            p.thoughtBubble = '💖';
+            p.thinkTimer = 1.0;
+            saveGame(p);
+        }
         return;
     }
 
@@ -4086,6 +4118,8 @@ function updatePark(dt, p) {
             p.targetX = clamp(park.friend.x + rand(-40, 40), 45, W - 45);
             p.targetZ = clamp(park.friend.z + rand(-14, 14), 258, 294);
             p.thoughtBubble = '🐶💕'; p.thinkTimer = rand(1.4, 2.5);
+            p.fun = clamp(p.fun + 1.5, 0, 100);
+            p.bond = clamp(p.bond + 1.5, 0, 100);
             if (p.jumpOffset === 0 && Math.random() < 0.55) { p.jumpVel = -175; sfx.bark(p.stage); }
         } else if (Math.random() < 0.25) {
             p.state = STATE.GO_TABLE; // เดินไปหน้าเก้าอี้เพื่อกระโดดขึ้นนั่ง
